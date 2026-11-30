@@ -36,6 +36,9 @@ def write_json(path, data):
 def target_for(home, site, name):
     if name.startswith('bin/') and re.fullmatch(r'[A-Za-z0-9._-]+', name[4:]):
         return home / '.local/bin' / name[4:]
+    if name.startswith('libexec/') and re.fullmatch(r'[A-Za-z0-9._-]+', name[8:]):
+        # Kit-internal helpers stay off PATH; the `hpc` command addresses them here.
+        return home / ('.local/share/hpc-agent-kit/' + site + '/bin') / name[8:]
     if name.startswith('config/') and re.fullmatch(r'[A-Za-z0-9._-]+', name[7:]):
         return home / ('.config/' + site + '-allocate') / name[7:]
     if name == 'profile.json':
@@ -58,8 +61,9 @@ def retired_path(home, site, name):
 
 def release_rules(payload):
     """Load the release's own allocation helper, so its reconcile rules decide what is finished."""
-    name = 'bin/' + payload['site'] + '-allocation'
-    if name not in payload.get('files', {}): return None
+    names = [name for name in ('bin/' + payload['site'] + '-allocation', 'libexec/allocation') if name in payload.get('files', {})]
+    if not names: return None
+    name = names[0]
     data = base64.b64decode(payload['files'][name])
     if hashlib.sha256(data).hexdigest() != payload['hashes'][name]: raise RuntimeError('Hash mismatch: ' + name)
     module = types.ModuleType('hpc_release_allocation')
@@ -224,7 +228,7 @@ def install(payload):
                 saved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 os.rename(str(retired_path(home, site, name)), str(saved))
         for name, data in files.items():
-            atomic(target_for(home, site, name), data, 0o700 if name.startswith('bin/') else 0o600)
+            atomic(target_for(home, site, name), data, 0o700 if name.startswith(('bin/', 'libexec/')) else 0o600)
             if hashlib.sha256(target_for(home, site, name).read_bytes()).hexdigest() != hashlib.sha256(data).hexdigest():
                 raise RuntimeError('Installed hash mismatch: ' + name)
         write_json(journal, dict(phase='committed', backup=str(backup), core_version=payload['manifest']['core_version']))

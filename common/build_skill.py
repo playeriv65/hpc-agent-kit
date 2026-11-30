@@ -7,9 +7,9 @@ import re
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ROOT / 'kit' if (ROOT / 'kit').is_dir() else ROOT
+DOCS = ROOT
 SKILL = ROOT / 'skills/hpc-workflow'
-VERSION = '0.5.0'
+VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version']
 RUNTIME = ('profile.py', 'deploy_bundle.py', 'install-release.py', 'shim_exec.py',
     'allocation.py', 'agent-state.py', 'health.py', 'task-runner.sh',
     'local-snapshot.sh', 'snapshot-generation.sh', 'boot-guard.sh',

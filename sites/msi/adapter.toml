@@ -1,0 +1,116 @@
+# Public MSI adapter defaults. A private site file under
+# ~/.config/hpc-agent-kit/sites/NAME.toml selects this adapter with
+# `adapter = "msi"` and supplies personal values (user, login node, holder,
+# account, persistent paths). Keys set there override the values below.
+
+[login]
+# held-master: an always-on Linux host keeps one authenticated OpenSSH master
+# (key + Duo). Only `hpc auth login` starts it; ordinary calls reuse it.
+auth = "held-master"
+user = ""
+# Named login node; the load balancer drops interactive MFA logins.
+host = ""
+# SSH alias of the holder as seen from this machine; empty on the holder.
+holder = ""
+# The holder's `hpc` executable; ssh runs it in a non-interactive shell.
+holder_command = "$HOME/.local/bin/hpc"
+identity_file = ""
+control_path = ""
+strict_host_key_checking = "yes"
+server_alive_interval = 30
+server_alive_count_max = 6
+connect_timeout = 15
+# Bound for `hpc exec --on login`; 0 disables the bound.
+exec_timeout = 120
+
+[login.transport_tmux]
+# tmux on the holder whose pane runs the master process.
+socket = "hpc-transport"
+session = "hpc-transport"
+window = "ssh"
+
+[login.mfa]
+# Duo prompt observation; one push per explicit login attempt.
+prompt = "Passcode or option"
+reply = "1"
+sent = "Pushed a login request|Waiting for.*(approval|response)"
+password = "password:"
+multiplexing_disabled = "disabling multiplexing"
+approval_seconds = 60
+attempt_seconds = 120
+
+[login.tmux]
+# Login-node tmux that owns allocation holders (created on demand).
+socket = "msi-inner"
+session = "msi"
+control_window = "control"
+allocate_window = "allocate"
+
+[remote]
+# Namespace of the rendered helpers: environment prefix MSI_, configuration
+# ~/.config/msi-allocate, state ~/.local/state/msi-allocate.
+namespace = "msi"
+# Helpers of the earlier PATH layout, moved into the deployment backup.
+retire = [
+  ".local/bin/msi-agent-state", ".local/bin/msi-allocate", ".local/bin/msi-allocate-boot",
+  ".local/bin/msi-allocate-inner-run", ".local/bin/msi-allocation", ".local/bin/msi-cuda-toolkit",
+  ".local/bin/msi-health", ".local/bin/msi-local-snapshot",
+]
+# Site files installed as configuration next to allocate.env.
+config_files = ["runtime.env", "cuda-toolkit.env", "tmux.compute.conf"]
+# Site helpers installed with the shared ones (source file in this directory).
+helpers = { allocate = "allocate.sh", allocate-boot = "boot.sh", cuda-toolkit = "cuda-toolkit.sh", toolchain = "toolchain.sh" }
+# Compute commands available as `hpc cuda ACTION`.
+cuda_helper = "cuda-toolkit"
+
+[slurm]
+account = ""
+gpu_default = "a100"
+gpu_default_count = 2
+gpu_walltime = "08:00:00"
+gpu_cpus = 8
+gpu_memory = "64G"
+cpu_partition = "msismall"
+# msismall: 4-day limit, genoa/milan/rome nodes including every interactive
+# node. interactive: 1-day limit, about half the (milan) nodes.
+cpu_partitions = ["interactive", "msismall", "msilarge"]
+cpu_constraint = ""
+cpu_cores = 8
+cpu_max_cores = 128
+cpu_memory = "32G"
+cpu_walltime = "08:00:00"
+
+[slurm.gpus.a100]
+partition = "a100-4"
+counts = [1, 2, 3, 4]
+
+[slurm.gpus.h100]
+partition = "msigpu"
+counts = [1, 2, 3, 4]
+
+[slurm.gpus.v100]
+partition = "v100"
+counts = [1, 2, 3, 4, 5, 6, 7, 8]
+
+[slurm.gpus.a40]
+partition = "interactive-gpu"
+counts = [1, 2, 3, 4, 5, 6, 7, 8]
+
+[slurm.gpus.l40s]
+partition = "interactive-gpu"
+counts = [1, 2, 3, 4]
+
+[local_disk]
+# Node-local disk-backed storage, requested per job with --tmp.
+root = "/scratch.local"
+size_option = "--tmp"
+default_size = "100G"
+# {job} expands to the Slurm job ID; $USER expands on the compute node.
+workspace_dir = "/scratch.local/$USER/hpc-workspace-{job}"
+job_dir = "/scratch.local/$USER/hpc-job-{job}"
+
+[storage]
+# Persistent directory for batch-job logs and outputs (required for jobs).
+results = ""
+# Snapshot archive; empty keeps ~/.local/share/msi-local-snapshot/workspace.tar.zst.
+archive = ""

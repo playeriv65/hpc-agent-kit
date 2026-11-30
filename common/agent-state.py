@@ -11,6 +11,8 @@ import sys
 import uuid
 
 SITE = "@SITE@"
+# Sibling helpers are installed as HELPER + name, for example "site-allocate".
+HELPER = "@HELPER@"
 PREFIX = "@PREFIX@"
 ADAPTER = '@ADAPTER@'
 
@@ -42,6 +44,17 @@ def task(state, request):
     # A durable running record alone does not prove a live process.
     result["liveness"] = "not_checked"
     return result
+
+
+def tasks(state, job=""):
+    """List durable task records, newest first, optionally for one job."""
+    records = []
+    for directory in (state / "requests").glob("*/identity"):
+        record = task(state, directory.parent.name)
+        if not job or record.get("job_id") == job:
+            records.append(record)
+    records.sort(key=lambda record: record.get("updated_at", ""), reverse=True)
+    return {"schema_version": 1, "cluster": SITE, "tasks": records}
 
 
 def status(state, doctor=False, verify_backup=False):
@@ -94,8 +107,8 @@ def status(state, doctor=False, verify_backup=False):
                 result["errors"].append(probe_error)
             if healthy:
                 core_bin = Path(os.environ.get('HPC_CORE_BIN', str(Path.home() / '.local/bin')))
-                argv = [str(core_bin / (SITE + '-allocate')), 'run', '--job', job, '--request', 'health-' + uuid.uuid4().hex,
-                        '--wait', 'hpc-health', '--', str(core_bin / (SITE + '-health')), '--job', job]
+                argv = [str(core_bin / (HELPER + 'allocate')), 'run', '--job', job, '--request', 'health-' + uuid.uuid4().hex,
+                        '--wait', 'hpc-health', '--', str(core_bin / (HELPER + 'health')), '--job', job]
                 if verify_backup:
                     argv.append('--verify')
                 output, health_error = capture(argv, int(os.environ.get('HPC_HEALTH_VERIFY_SECONDS', '300')) + 45 if verify_backup else 45)
@@ -144,15 +157,21 @@ def status(state, doctor=False, verify_backup=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["task", "status", "doctor"])
+    parser.add_argument("mode", choices=["task", "tasks", "status", "doctor"])
     parser.add_argument("request", nargs="?")
     parser.add_argument('--verify-backup', action='store_true')
+    parser.add_argument('--job', default='')
     args = parser.parse_args()
     state = Path(os.environ.get(PREFIX + "_ALLOCATE_STATE_DIR", str(Path.home() / ".local/state" / (SITE + "-allocate"))))
     try:
         if args.verify_backup and args.mode != 'doctor':
             raise ValueError('--verify-backup requires doctor')
-        result = task(state, args.request or "") if args.mode == "task" else status(state, args.mode == "doctor", args.verify_backup)
+        if args.mode == "task":
+            result = task(state, args.request or "")
+        elif args.mode == "tasks":
+            result = tasks(state, args.job)
+        else:
+            result = status(state, args.mode == "doctor", args.verify_backup)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 1 if result.get("errors") or result.get("phase") == "not_found" else 0
     except (ValueError, OSError) as error:

@@ -6,16 +6,16 @@ host retains the authenticated MSI SSH connection. The desktop opens short SSH
 calls to that host, which opens channels on the existing MSI connection.
 
 ```text
-Desktop agent
+Desktop agent: hpc
   -> SSH to an always-on host on the permitted network
-       -> tmux msi-transport:ssh
+       -> transport tmux pane running the master (hpc on the holder)
             -> foreground OpenSSH master to one MSI login node
                  -> login tmux: control + allocate window (allocation holder)
                       -> allocated node: job-specific compute tmux
                            -> setup, autosave, named experiment windows
 ```
 
-The source installation uses native Windows OpenSSH and an always-on lab server.
+The source installation uses Windows and Linux desktops and an always-on lab server.
 The agent stays on the desktop. The transport tmux runs on the lab server; login
 and compute tmux run on MSI. Closing the desktop terminal or shutting down the
 desktop does not own the lab server's SSH process. A healthy retained connection
@@ -46,140 +46,80 @@ belongs to the desktop. To retain it across desktop shutdown, run the master on
 the always-on host. The desktop and holder authenticate their own respective hops.
 Do not depend on forwarding a laptop's SSH agent to keep the holder usable.
 
-## Holder configuration template
+## Holder site file
 
-All following shell commands run on the holder unless explicitly marked as
-desktop commands. Substitute the uppercase placeholders in private files. Merge
-with an existing supported installation; do not replace a healthy holder.
+`hpc` implements this route as `login.auth = "held-master"` in the MSI adapter.
+On the holder, the private site file names the registered key and the control
+socket; it has no `holder` entry because the master runs here:
 
-Create owner-only directories:
+```toml
+# ~/.config/hpc-agent-kit/sites/msi.toml on the holder
+adapter = "msi"
 
-```bash
-install -d -m 700 "$HOME/.config/hpc-agent-kit" "$HOME/.ssh/msi-control"
+[login]
+user = "YOUR_MSI_USER"
+host = "NAMED_LOGIN_NODE.msi.umn.edu"
+identity_file = "~/.config/hpc-agent-kit/sites/msi/id_ed25519"
+control_path = "~/.ssh/hpc-control/msi.sock"
+
+[slurm]
+account = "YOUR_ACCOUNT"
 ```
 
-Store this in `~/.config/hpc-agent-kit/msi-ssh.conf`:
-
-```sshconfig
-Host msi-held
-    HostName NAMED_LOGIN_NODE.msi.umn.edu
-    User YOUR_MSI_USER
-    IdentityFile ~/.ssh/YOUR_REGISTERED_MSI_KEY
-    IdentitiesOnly yes
-    ControlPath ~/.ssh/msi-control/master.sock
-    ControlMaster no
-    ControlPersist no
-    ServerAliveInterval 30
-    ServerAliveCountMax 6
-    ConnectTimeout 15
-    ForwardAgent no
-    StrictHostKeyChecking yes
-```
-
+Other machines name the holder's SSH alias instead (`holder = "HOLDER_ALIAS"`);
+`hpc` there runs the holder's `hpc` over a plain SSH connection. Keep the site
+file and key mode 600 and the socket directory mode 700: access to the control
+socket grants use of the authenticated connection. `hpc` passes every OpenSSH
+option itself (`-F none`), so user SSH configuration cannot redirect the master.
 Verify the login node's host key through the site's trusted channel and the
-user's normal interactive connection before using `StrictHostKeyChecking yes`.
-Keep the configuration and private key mode 600. The socket directory is mode
-700: access to the control socket grants use of the authenticated connection.
-Choose an available private directory if the suggested path already has another
-owner or purpose.
+user's normal interactive connection; the adapter default is
+`StrictHostKeyChecking yes`.
 
-The explicit `ssh -M` below overrides `ControlMaster no` for the holder process.
-`ControlPersist no` keeps that process in its tmux pane. Ordinary clients cannot
-elect themselves as a new master. See the OpenSSH
+The master runs with `-M -N` in the holder's transport tmux
+(`login.transport_tmux`, default `hpc-transport`), with `ControlMaster no` and
+`ControlPersist no` for every other client, so no ordinary call can elect itself
+as a new master. See the OpenSSH
 [ControlMaster](https://man.openbsd.org/ssh_config.5#ControlMaster),
 [ControlPersist](https://man.openbsd.org/ssh_config.5#ControlPersist) and
 [ServerAliveInterval](https://man.openbsd.org/ssh_config.5#ServerAliveInterval)
 documentation. Keepalive settings detect a broken connection; they cannot
-preserve it through host restart, network loss or server-side expiry.
+preserve it through host restart, network loss or server-side expiry. To adopt an
+existing master, set `control_path` and `login.transport_tmux` to its socket and
+tmux names; `hpc auth status` then reports it without touching it.
 
 ## Explicit login owns authentication
 
-First check the existing master and inspect any existing transport pane:
+`hpc auth login` is the only command that may start MFA. It:
 
-```bash
-ssh -F "$HOME/.config/hpc-agent-kit/msi-ssh.conf" -O check msi-held
-tmux -L msi-transport list-windows -a
-```
+- reuses a healthy master (`HPC_LOGIN_REUSED`);
+- serializes attempts with a lock and refuses a concurrent one (exit 5);
+- removes a control socket only when it refuses connections, because a stale
+  socket would make a new master run with multiplexing disabled;
+- starts the master in the transport tmux and reads only pane output after its
+  own attempt marker, never retained scrollback;
+- answers one MFA prompt with the push option (`MFA_PUSH_REQUESTED`), reports the
+  server's confirmation (`MFA_PUSH_SENT`) and waits the approval window
+  (60 seconds), then fails with exit 4 without another attempt;
+- stops a master that reports "disabling multiplexing" and fails at once;
+- stops with exit 3 when a password is requested: the user answers it in the
+  holder's transport tmux.
 
-If the master is healthy, reuse it. If the pane is waiting for authentication,
-complete that attempt; do not start another. Only after an explicitly requested
-login and an inspection showing no healthy or pending holder, create a new one:
-
-```bash
-tmux -L msi-transport new-session -d -s msi-transport -n ssh \
-  'exec ssh -F "$HOME/.config/hpc-agent-kit/msi-ssh.conf" -M -N msi-held'
-```
-
-From the desktop, attach to the holder's prompt using the user's existing alias:
-
-```bash
-ssh -tt hpc-jump 'tmux -L msi-transport attach-session -t msi-transport'
-```
-
-The user completes any key passphrase, password and Duo interaction in this
-terminal. Detach with tmux's `Ctrl-b d`; keep the SSH process running. Confirm
-success with `ssh ... -O check` and an actual MSI `hostname`/`id` probe. Merely
-seeing a tmux pane or a Duo notification does not establish authentication.
-
-An agent login helper must serialize attempts and inspect only output produced
-after the current attempt's marker. It may request one Duo Push, notify the user
-immediately when the server confirms it, and allow the stated approval window
-(the source workflow uses 60 seconds). On timeout it returns a failure without
-another automatic attempt. Do not put passwords or MFA responses in scripts,
-profiles, repository files or captured support reports.
+On other machines `hpc auth login` runs the holder's `hpc auth login` over SSH,
+so the attempt and its lock stay on the holder. Do not put passwords or MFA
+responses in scripts, site files, repository files or captured reports. Confirm
+success with `hpc status`, which runs a real login-node command.
+`hpc auth logout` stops the master and refuses while jobs are queued unless
+`--force` is given.
 
 ## Ordinary calls reuse the master and fail closed
 
-Use the existing site shim when there is one. For a new installation, this
-minimal holder-side wrapper shows the required boundary. Save it as
-`~/.config/hpc-agent-kit/msi-exec`, mode 700:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-conf="$HOME/.config/hpc-agent-kit/msi-ssh.conf"
-if ! ssh -F "$conf" -O check msi-held >/dev/null 2>&1; then
-    printf 'MSI_MASTER_UNAVAILABLE: explicit login required\n' >&2
-    exit 3
-fi
-if (($# == 0)); then
-    printf 'Usage: msi-exec COMMAND [ARG...]\n' >&2
-    exit 2
-fi
-printf -v command '%q ' "$@"
-exec ssh -F "$conf" -o BatchMode=yes -o ControlMaster=no \
-    -o PubkeyAuthentication=no -o HostbasedAuthentication=no \
-    -o KbdInteractiveAuthentication=no -o PasswordAuthentication=no \
-    -o GSSAPIAuthentication=no msi-held "$command"
-```
-
-This wrapper requires Bash on the holder and the MSI command shell. It returns
-the remote exit status and forwards stdin/stdout. Literal arguments are quoted
-once for the remote shell. For a deployment script on stdin, an example private
-profile transport is:
-
-```json
-{
-  "exec_argv": [
-    "ssh", "-o", "BatchMode=yes", "hpc-jump",
-    "~/.config/hpc-agent-kit/msi-exec bash -s"
-  ]
-}
-```
-
-This is the `transport` object, not a complete site profile. The desktop's
-`hpc-jump` alias belongs to that user; it is not shipped in this repository.
-Probe the route with a small identity script before applying a rendered bundle.
-For an existing exec/push CLI, use
-[`common/shim_exec.py`](../common/shim_exec.py) as described in
-[site probing](../skills/hpc-workflow/references/site-probing.md).
-
-The source Windows workflow provides `msi login`, `msi exec`, `msi status`,
-`msi doctor` and allocation/task commands. Those private native entry shims are not
-included in this generic release. An agent creates the user's entry wrapper
-around their verified route and the rendered helpers; copying the name `msi`
-does not establish a connection. Public profile deployment needs the stdin
-transport above, not our private lab host, usernames or keys.
+Every other command checks the control socket (`ssh -O check`) and opens a channel
+on the master with public-key, password, keyboard-interactive, host-based and
+GSSAPI authentication disabled. Without a master it returns exit code 3 and the
+message to run `hpc auth login`; it never opens a new authenticated connection.
+Scripts travel on stdin to `bash -s`, so no argument limit or quoting layer of the
+desktop shell applies; files travel with SHA-256 verification (`hpc push`,
+`hpc pull`).
 
 ## Recovery and connection capacity
 

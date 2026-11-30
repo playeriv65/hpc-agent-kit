@@ -12,10 +12,14 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+import kit_fixture
+
+RELEASE = tempfile.TemporaryDirectory()
+HELPERS = kit_fixture.install(kit_fixture.load(kit_fixture.write_site(RELEASE.name)), Path(RELEASE.name) / 'home')
 
 
 def module(name):
-    path = ROOT / 'remote' / ('msi-' + name)
+    path = HELPERS / name
     spec = importlib.util.spec_from_loader(name, loader=None)
     result = importlib.util.module_from_spec(spec)
     result.__file__ = str(path)
@@ -87,7 +91,7 @@ class AllocationTests(unittest.TestCase):
             'if [[ "$*" == *display-message* ]]; then echo "bash|123"; else echo dispatch >> "' + str(log) + '"; fi'}.items():
             path = fake / name; path.write_text('#!/bin/bash\n' + body + '\n'); path.chmod(0o700)
         env = dict(os.environ, PATH=str(fake) + ':' + os.environ['PATH'], MSI_ALLOCATE_STATE_DIR=str(self.root / 'state'))
-        argv = ['python3', str(ROOT / 'remote/msi-allocation'), 'submit', 'race', '--socket', 'fake', '--target', 'test:allocate', '--field', 'count=1', '--', '/bin/true']
+        argv = ['python3', str(HELPERS / 'allocation'), 'submit', 'race', '--socket', 'fake', '--target', 'test:allocate', '--field', 'count=1', '--', '/bin/true']
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True), range(2)))
         self.assertTrue(all(r.returncode == 0 for r in results), [r.stdout for r in results])
@@ -159,7 +163,6 @@ class AllocationTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, 'bound to job 77, not 79'):
             self.module.adopt(self.root, '79')
 
-    @unittest.skipUnless((ROOT / 'remote/msi-allocate').exists(), 'the MSI site adapter is not part of this tree')
     def test_release_command_finds_and_finishes_pending_job(self):
         state = self.root / 'state'; allocations = state / 'allocations'; allocations.mkdir(parents=True)
         with patch.object(self.module, 'queue', return_value=[]), patch.object(self.module, 'command', return_value='bash|123'), \
@@ -169,7 +172,7 @@ class AllocationTests(unittest.TestCase):
         fake = self.root / 'bin'; fake.mkdir()
         cancelled = self.root / 'cancelled'
         stubs = {
-            'msi-allocation': 'exec python3 "%s" "$@"' % (ROOT / 'remote/msi-allocation'),
+            'allocation': 'exec python3 "%s" "$@"' % (HELPERS / 'allocation'),
             'squeue': 'if [[ -e "%s" ]]; then exit 0; fi\n'
                       'case "$*" in *"%%i|%%k"*) echo "77|%s" ;; *"%%i|%%T"*) echo "77|PENDING|%s|" ;; *) echo PENDING ;; esac'
                       % (cancelled, record['comment'], record['job_name']),
@@ -181,7 +184,7 @@ class AllocationTests(unittest.TestCase):
             path = fake / name; path.write_text('#!/bin/bash\n' + body + '\n'); path.chmod(0o700)
         env = dict(os.environ, PATH=str(fake) + ':' + os.environ['PATH'], HPC_CORE_BIN=str(fake),
                    MSI_ALLOCATE_STATE_DIR=str(state), MSI_ALLOCATE_CONFIG=str(self.root / 'absent.env'))
-        result = subprocess.run(['bash', str(ROOT / 'remote/msi-allocate'), 'release', '--no-save'], env=env,
+        result = subprocess.run(['bash', str(HELPERS / 'allocate'), 'release', '--no-save'], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('released job=77', result.stdout)

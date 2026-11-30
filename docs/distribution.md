@@ -43,7 +43,7 @@ locations are managed by their installer.
 Catalog inclusion and an automated scan are not independent validation of an
 HPC installation. MSI and PSC are the verified reference sites; other Slurm
 sites still need probing and acceptance checks. The current allocation route
-uses `salloc` and a bootstrap `srun`; an `sbatch`-only adapter is not implemented.
+uses `salloc` and a bootstrap `srun` for workspaces and `sbatch` for batch jobs.
 
 ## Publish a matching revision
 

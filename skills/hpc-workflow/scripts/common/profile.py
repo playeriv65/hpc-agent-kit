@@ -122,7 +122,8 @@ def allocate_settings(profile, prefix, flavor):
 
 
 def replace_tokens(body, name, adapter):
-    return body.replace('@SITE@', name).replace('@PREFIX@', name.upper().replace('-', '_')).replace('@ADAPTER@', adapter)
+    return (body.replace('@SITE@', name).replace('@PREFIX@', name.upper().replace('-', '_'))
+            .replace('@ADAPTER@', adapter).replace('@HELPER@', name + '-'))
 
 
 def render(profile):
@@ -195,7 +196,7 @@ def main():
         parser.error('Output must be a new or empty staging directory')
     for relative, body in files.items():
         path = root / relative; path.parent.mkdir(parents=True, exist_ok=True); path.write_text(body, encoding='utf-8', newline='\n')
-    manifest = dict(schema_version=1, core_version='0.5.0', site=profile['name'],
+    manifest = dict(schema_version=1, core_version='0.6.0', site=profile['name'],
                     files={key: hashlib.sha256(body.encode()).hexdigest() for key, body in files.items()})
     (root / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     print(json.dumps(dict(site=profile['name'], bundle=str(root.resolve()), file_count=len(files))))

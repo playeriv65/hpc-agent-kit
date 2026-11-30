@@ -155,7 +155,7 @@ def request_path(root, request):
 
 
 USAGE = ('allocate gpu [TYPE [COUNT [WALLTIME]]] | allocate cpu [CORES [WALLTIME]]; options: '
-         '--request ID --begin TIME --tmp SIZE --mem SIZE --partition NAME --constraint FEATURES')
+         '--request ID --begin TIME --tmp SIZE --mem SIZE --partition NAME --constraint FEATURES --account NAME')
 WALLTIME = r'^[0-9]+:[0-5][0-9]:[0-5][0-9]$'
 SIZE = r'^[1-9][0-9]*[KMGT]?$'
 NAME = r'^[A-Za-z0-9][A-Za-z0-9_,-]*$'
@@ -170,8 +170,8 @@ def setting(scope, name, default=''):
 def plan(argv):
     """Validate one allocate request against site configuration; return salloc arguments."""
     flags = {'--request': 'request', '--begin': 'begin', '--tmp': 'tmp', '--mem': 'mem',
-             '--partition': 'partition', '--constraint': 'constraint'}
-    options = dict(request='', begin='', tmp=None, mem=None, partition=None, constraint=None)
+             '--partition': 'partition', '--constraint': 'constraint', '--account': 'account'}
+    options = dict(request='', begin='', tmp=None, mem=None, partition=None, constraint=None, account=None)
     positional = []
     index = 0
     while index < len(argv):
@@ -260,7 +260,9 @@ def plan(argv):
     request = options['request'] or '%d-%d' % (int(datetime.datetime.now().timestamp() * 1e9), os.getppid())
     if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', request):
         raise ValueError('Invalid allocation request ID')
-    account = setting('', 'ACCOUNT')
+    account = options['account'] if options['account'] is not None else setting('', 'ACCOUNT')
+    if account and not re.match(NAME, account):
+        raise ValueError('--account must be a Slurm account name')
     salloc = ['--partition=' + partition, '--nodes=1', '--ntasks=1'] + resources
     salloc += ['--mem=' + memory] if memory else []
     salloc += ['--time=' + walltime]

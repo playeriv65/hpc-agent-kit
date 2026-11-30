@@ -24,7 +24,11 @@ bytes, commands and logs so the result can be reproduced.
 5. Finish the first owned probe, get a fresh local path in a second allocation,
    and prove automatic restoration. Inspect the pre-deadline save and actual
    Slurm terminal state separately from forced-timer unit checks.
-6. Ask a fresh agent with no task history to use the skill and raw site evidence
+6. Batch jobs: submit one tiny successful job and one whose command fails at
+   once. Prove from accounting that the failing job ended immediately with its
+   exit code, that logs and `HPC_OUTPUT_DIR` contents reached persistent storage,
+   and, on GPU, that the site toolchain step ran. Use `hpc estimate` first.
+7. Ask a fresh agent with no task history to use the skill and raw site evidence
    to produce a valid profile and staged bundle. Review its artifacts and decisions.
    Never count a fixture scheduler as a real allocation lifecycle test.
 

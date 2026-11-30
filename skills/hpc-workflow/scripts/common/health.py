@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 SITE = '@SITE@'
+# Sibling helpers are installed as HELPER + name, for example "site-local-snapshot".
+HELPER = '@HELPER@'
 PREFIX = '@PREFIX@'
 ADAPTER = '@ADAPTER@'
 
@@ -81,7 +83,7 @@ def main():
                       compute_storage=dict(path=base, writable=bool(base and os.path.isdir(base) and os.access(base, os.W_OK))))
         result['healthy'] = result['healthy'] and result['compute_storage']['writable']
         if args.verify:
-            helper = str(Path(os.environ.get('HPC_CORE_BIN', str(Path.home() / '.local/bin'))) / (SITE + '-local-snapshot'))
+            helper = str(Path(os.environ.get('HPC_CORE_BIN', str(Path.home() / '.local/bin'))) / (HELPER + 'local-snapshot'))
             process = subprocess.Popen([helper, 'verify', archive], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, start_new_session=True)
             try:
                 output, _ = process.communicate(timeout=int(os.environ.get('HPC_HEALTH_VERIFY_SECONDS', '300')))

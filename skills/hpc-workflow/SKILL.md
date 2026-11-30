@@ -1,120 +1,97 @@
 ---
 name: hpc-workflow
-description: Set up, adapt, operate or recover an agent-operated Slurm GPU or CPU workspace using bundled scripts, nested tmux, durable allocation requests, job-local storage and verified automatic backups. Use when asked to establish an HPC workflow or operate an existing installation.
+description: Set up, adapt, operate or recover agent-operated Slurm work through the `hpc` command - persistent GPU or CPU workspaces (nested tmux, durable requests, job-local disk, verified automatic backups) and batch jobs that end on failure. Use when asked to establish an HPC workflow, run or monitor cluster work, or recover an existing installation.
 license: MIT OR MIT-0
 metadata:
   author: playeriv65
-  version: "0.5.0"
+  version: "0.6.0"
   repository: https://github.com/playeriv65/hpc-agent-kit
 ---
 
 # Agent-operated HPC workflow
 
-Use a local coding agent with shell access, uv and a supported authenticated HPC
-connection. This skill includes its runtime under `scripts/`, site templates
-under `assets/` and operating notes under `references/`. Resolve this installed
-skill directory; paths below are relative to it. No separate Git checkout is
-required. Read [the operating contract](references/agent-contract.md) and
+Use a local coding agent with shell access and uv. Install the command once per
+machine with `uv tool install git+https://github.com/playeriv65/hpc-agent-kit`
+(it carries the site adapters and cluster helpers). This skill adds operating
+notes under `references/`, profile-bundle tooling under `scripts/` for sites
+without an `hpc` adapter, and templates under `assets/`. Read
+[the operating contract](references/agent-contract.md) and
 [runtime requirements](references/runtime.md). Verify packaged files with
 `uv run --no-project --python 3.12 python scripts/verify_bundle.py`.
 
-The deliverable is a working connection and operating contract for the user's
-actual cluster. Keep private profiles, generated bundles and logs outside this
-installed directory. Record the package/core versions and installed hashes in
-the site's private notes. Reuse healthy existing installations for ordinary
-operation; installing this skill does not authenticate to an HPC or request allocations.
+## Operate an installed site
 
-## Establish or adapt a site
+Start with `hpc status`. Its first line names the site, login identity and
+account. Exit code 3 means not authenticated: run `hpc auth login`, tell the user
+immediately to approve the MFA push on their phone, wait at most the approval
+window (60 seconds) and never start a second attempt. No other command triggers
+MFA. Exit code 5 is a safety guard; read its message instead of retrying.
 
-Inspect the existing connection, jobs, tmux hierarchy and operator instructions
-first. Reuse a supported installation where possible. Read
-[persistent SSH](references/msi-persistent-ssh.md) when adapting
-an MSI/Duo route or an always-on authenticated holder, then read
-[site probing](references/site-probing.md) to establish the transport, Slurm/QoS
-permissions, disk-backed local paths and persistent archive location. Unknown
-facts stay unknown; idle hardware does not establish project access.
+- Debugging and interactive work: `hpc workspace create --gpu TYPE:COUNT|--cpu CORES
+  --time HH:MM:SS --request ID`, then `hpc task run --workspace ID --name WINDOW
+  --id TASK --wait -- COMMAND ...`, `hpc task logs TASK`, `hpc exec --on compute`,
+  `hpc snapshot save`, and finally `hpc workspace release ID`.
+- Stable long runs: `hpc job submit --gpu TYPE:COUNT --time ... --name NAME
+  [--checkpoint-dir PERSISTENT] [--chdir REPO] -- COMMAND ...`; follow with
+  `hpc job show ID` and `hpc job logs ID --follow`. The command runs once and its
+  failure ends the job; outputs written to `HPC_OUTPUT_DIR` are copied to
+  persistent storage; with `--checkpoint-dir`, `USR1` arrives 300 s before the limit.
+- Before choosing resources: `hpc estimate` (sbatch --test-only) and `hpc queue`.
 
-Create a private profile using the observed facts and the examples under
-`assets/`. Select `direct-ssh` when login-to-compute SSH is proven, or
-`psc-bridge` for PSC's allocation-terminal bridge. Record GPU types under
-`allocation.gpus` and the CPU-only partition under `allocation.cpu`; omit `cpu`
-when the site offers no permitted CPU partition. The profile renderer rejects
-unfilled values, unverified local/persistent storage, non-isolated local paths
-and QoS outside the project/partition intersection. These checks validate the
-provided facts; they do not discover or independently prove those facts.
-
-Run `uv run --no-project --python 3.12 python scripts/common/profile.py PROFILE.json
---output NEW_STAGING_DIRECTORY`. Inspect the generated profile and manifest.
-`uv run --no-project --python 3.12 python scripts/common/deploy_bundle.py BUNDLE`
-checks frozen bytes and shows its targets;
-`--apply` installs through the profile's already-authenticated exec route after
-quiescent-state checks, preserving old helpers and configuration. Use deployment
-within the user's authorized setup scope. Do not publish private profiles.
-For upgrades or failures, read [recovery](references/recovery.md); use the shared
-transactional installer and its saved backup rather than ad hoc file replacement.
-
-The adapters are templates, not a promise that every HPC has the same policy.
-For unsupported schedulers, storage layouts, GPU keys or connection mechanisms,
-adapt an isolated template and test it before replacing active helpers. Keep
-toolchain versions and framework setup in explicit site/repository configuration;
-do not carry MSI/PSC compiler choices to an unrelated cluster.
-
-Read [acceptance](references/acceptance.md) and perform the applicable checks.
-Write the site's operating notes with its supported entry command, paths,
-resource defaults, recovery commands and exact verification limits. Preserve
-the user's existing transport and research data. No human initialization wizard
-is required: the agent probes, writes configuration, deploys and verifies.
-
-## Operate and recover
-
-The login tmux owns one `allocate` pane. Each granted job owns `alloc-JOB_ID`
-compute tmux with setup, autosave and named task windows. A transport
-disconnect does not establish that Slurm released the allocation.
-
-Persist an allocation request ID before submitting:
-`SITE-allocate gpu GPU_TYPE COUNT WALLTIME --request ID` or
-`SITE-allocate cpu CORES WALLTIME --mem SIZE --request ID`. Both are one task on
-one node; `--tmp`, `--begin`, `--partition` and `--constraint` are shared options,
-and partitions, limits and defaults come from `allocate.env`. CPU allocations
-skip GPU/CUDA setup. Reuse exactly that ID and configuration after disconnects;
-`SITE-allocate allocation ID` reconciles the durable
-record with Slurm. Reservation or submission uncertainty never authorizes another
-ID. Inspect its log, named pane and scheduler evidence; preserve ambiguous records.
-The holder records the job ID as soon as `salloc` reports it, while the job is
-still pending. A record without a job ID is finished only when accounting shows
-exactly one terminal job with its unique name, or when `salloc` ended without
+Persist workspace request IDs and task IDs before submitting, and reuse exactly
+the same ID and configuration after disconnects; a repeated ID never dispatches
+again, and reservation or submission uncertainty never authorizes another ID.
+`hpc workspace show ID` reconciles the durable record with Slurm and lists the
+node, time and local-disk path. A record without a job ID is finished only when
+accounting shows its unique job name terminal, or when `salloc` ended without
 creating one; otherwise new requests are refused with the exact check to run.
 READY is historical bootstrap evidence, not a current health guarantee.
 
-Use `SITE-allocate run --job JOB_ID --request TASK_ID --wait WINDOW -- COMMAND ...`
-for experiments after bootstrap. A repeated task ID must retain the same job,
-window and literal command. Do not create extra `srun` steps for ordinary work.
-Use the repository's launcher to recreate environments and apply its toolchain.
-Read [operating lessons](references/operations.md) when adapting desktop wrappers,
-preparing an application's environment/caches or observing a job through its end.
-It covers allocation namespaces, argument transport and workload readiness.
-
-`SITE-agent-state status` reports queue, routes and allocation records.
-`SITE-agent-state doctor` also checks current compute access, autosave process
-identity, save freshness, current-writer identity and failure counts.
-`doctor --verify-backup` additionally reads the full archive chain; use it for
-acceptance or suspected corruption rather than routine high-frequency polling.
-Doctor uses an isolated `hpc-health` task window and records, without altering
-experiments. Unreachable, stale and unchecked are distinct from healthy.
-
-Bootstrap restores and verifies before starting work, starts autosave and waits
-for a successful current-writer save. Defaults are five-minute increments,
-six-hour full compaction, and a save before Slurm's end time. Immutable generations
-commit through an atomic pointer; corrupt latest generations fall back to verified
-predecessors. Abrupt node loss can recover only already committed data.
-Store checkpoints/results explicitly on persistent storage; snapshots exclude
-`.venv` and large model caches. Never classify an incomplete checkpoint as resumable.
-
-End a finished allocation with `SITE-allocate release --job JOB_ID` after saving
-the workspace; it cancels only jobs of this user that carry this installation's
-request comment.
+Code sees job-local disk as `HPC_LOCAL_DIR`; keep environments and caches there
+and recreate `.venv` with `uv sync --locked` through the repository's launcher.
+Store checkpoints and results explicitly on persistent storage; snapshots exclude
+`.venv` and large model caches. Never classify an incomplete checkpoint as
+resumable. `hpc doctor` checks the deployed release, compute access, autosave
+identity, save freshness and failure counts; `--verify-backup` also reads the
+archive chain. Unreachable, stale and unchecked are distinct from healthy.
 
 Normal monitoring reads status and logs. Allocation retries, authentication and
 destructive recovery are separate decisions: do not send repeated MFA challenges,
 cancel research jobs, discard uncertain records, reset live tmux, delete evidence
-or overwrite checkpoints as an automatic response to a failed observation.
+or overwrite checkpoints as an automatic response to a failed observation. Read
+[recovery](references/recovery.md) for failure-specific actions and
+[operating lessons](references/operations.md) for desktop transports, CUDA/worker
+environments and job completion.
+
+## Establish or adapt a site
+
+Inspect the existing connection, jobs, tmux hierarchy and operator instructions
+first; reuse a healthy installation. Read [persistent SSH](references/msi-persistent-ssh.md)
+for an MFA route through an always-on holder, then [site probing](references/site-probing.md)
+to establish transport, Slurm/QoS permissions, disk-backed local paths and the
+persistent archive. Unknown facts stay unknown; idle hardware does not establish
+project access.
+
+For a site with an adapter in the kit (`sites/msi`), write the private site file
+`~/.config/hpc-agent-kit/sites/NAME.toml` on each machine with `adapter`, login
+user and node, the holder alias (or, on the holder, key and control socket),
+account and persistent results directory. Then `hpc site deploy --dry-run`,
+`hpc site deploy` (refuses live jobs, keeps the exact prior installation as a
+backup; `hpc site rollback BACKUP` restores it) and `hpc doctor`.
+
+For other Slurm sites, add an adapter under `sites/` from observed facts and test
+it, or render a JSON profile bundle with the packaged scripts: `direct-ssh` when
+login-to-compute SSH is proven, `psc-bridge` for PSC's allocation-terminal bridge.
+`uv run --no-project --python 3.12 python scripts/common/profile.py PROFILE.json
+--output NEW_STAGING_DIRECTORY`, then `scripts/common/deploy_bundle.py BUNDLE`
+(review) and `--apply`. The renderer rejects unfilled values, unverified storage
+and QoS outside the project/partition intersection; it validates supplied facts,
+it does not discover them. Keep toolchain versions in explicit site or repository
+configuration; do not carry MSI/PSC compiler choices to an unrelated cluster.
+
+Read [acceptance](references/acceptance.md) and perform the applicable checks.
+Write the site's private notes with its entry command, paths, resource defaults,
+recovery commands and exact verification limits. Keep private site files,
+generated bundles and logs outside this installed directory. Preserve the user's
+existing transport and research data. Installing this skill does not authenticate
+to an HPC or request allocations.

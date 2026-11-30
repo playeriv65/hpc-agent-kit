@@ -1,0 +1,20 @@
+# Private site file: ~/.config/hpc-agent-kit/sites/msi.toml on each machine.
+# Only personal values belong here; everything else comes from sites/msi/adapter.toml.
+adapter = "msi"
+
+[login]
+user = "YOUR_MSI_USER"
+# A named login node; the load balancer drops interactive MFA logins.
+host = "NAMED_LOGIN_NODE.msi.umn.edu"
+# On machines other than the holder: the holder's SSH alias.
+holder = "HOLDER_ALIAS"
+# On the holder only (leave `holder` out): the registered key and the master socket.
+# identity_file = "~/.config/hpc-agent-kit/sites/msi/id_ed25519"
+# control_path = "~/.ssh/hpc-control/msi.sock"
+
+[slurm]
+account = "YOUR_ACCOUNT"
+
+[storage]
+# Persistent directory for batch-job logs and outputs.
+results = "/projects/standard/YOUR_GROUP/YOUR_USER/hpc"

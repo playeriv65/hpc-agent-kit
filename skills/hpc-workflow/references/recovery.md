@@ -14,7 +14,7 @@ logs and private profiles. Do not infer job completion from a disconnect.
 | Incremental requests compaction | Allow the immediate full-save fallback. This is maintenance; a failed full-save fallback is a real backup failure. |
 | Newest generation corrupt | Restore uses a verified older family. Keep corruption evidence and report the restored generation; preserve complete experiment checkpoints separately. |
 | Space/quota insufficient | Report paths, sizes, limits and required working space. Adjust scoped storage configuration; do not delete research data or reduce retention silently. |
-| Deployment interrupted | Inspect `~/.local/state/SITE-allocate/deployment.json`. Replay the same frozen bundle when quiescent; the installer first restores the interrupted prior installation. |
+| Deployment interrupted | Inspect `~/.local/state/NAMESPACE-allocate/deployment.json`. Deploy the same release again (`hpc site deploy`, or the same frozen bundle) when quiescent; the installer first restores the interrupted prior installation. |
 
 Upgrade with a new immutable staging directory. Verify the profile and hashes;
 do not change account, archive, namespace or transport as an incidental upgrade.

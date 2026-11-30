@@ -1,41 +1,47 @@
-"""Verify the public checkout's inventory, version and remote syntax."""
+"""Verify versions, remote-runtime compatibility, the packaged skill and the absence of keys."""
 import ast
-import argparse
-import hashlib
 import json
 from pathlib import Path
-import tomllib
+import re
+import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+# Helpers that run on cluster nodes with system Python 3.6.
+REMOTE_PYTHON = ('common/allocation.py', 'common/agent-state.py', 'common/health.py', 'common/install-release.py')
+KEY = re.compile(rb'BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY')
 
 
-def check(root=ROOT, refresh=False):
-    metadata = tomllib.loads((root / 'pyproject.toml').read_text())
-    manifest = json.loads((root / 'export-manifest.json').read_text())
-    if not refresh and manifest['core_version'] != metadata['project']['version']:
-        raise ValueError('Release versions differ')
-    for name, expected in manifest['files'].items():
-        if Path(name).is_absolute() or '..' in Path(name).parts: raise ValueError('Invalid inventory path')
-        if not refresh and hashlib.sha256((root / name).read_bytes()).hexdigest() != expected:
-            raise ValueError('Release inventory changed: ' + name)
-    # Templates and remote installer must remain compatible with compute runtimes.
-    for name in ('allocation.py', 'agent-state.py', 'health.py', 'install-release.py'):
-        ast.parse((root / 'common' / name).read_text(), feature_version=(3, 6))
-    skill = root / 'skills/hpc-workflow/SKILL.md'
-    for reference in ('site-probing.md', 'acceptance.md', 'recovery.md'):
-        if not (skill.parent / 'references' / reference).is_file(): raise ValueError('Missing skill reference')
-    subprocess.run([sys.executable, str(root / 'common/build_skill.py'), '--check'], check=True, capture_output=True)
-    if refresh:
-        manifest['core_version'] = metadata['project']['version']
-        manifest['files'] = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in manifest['files']}
-        (root / 'export-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
-    return dict(version=manifest['core_version'], verified_files=len(manifest['files']))
+def files():
+    """Tracked files in a checkout; every file outside ignored directories in an unpacked copy."""
+    if (ROOT / '.git').exists():
+        listing = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout
+        return [ROOT / name for name in listing.decode().split('\0') if name and (ROOT / name).is_file()]
+    ignored = {'.git', '.venv', '__pycache__', 'private', 'outputs'}
+    return [path for path in ROOT.rglob('*') if path.is_file() and not ignored & set(path.relative_to(ROOT).parts)]
+
+
+def check():
+    version = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version']
+    package = re.search(r"__version__ = '([^']+)'", (ROOT / 'src/hpc_kit/__init__.py').read_text()).group(1)
+    skill = re.search(r'^  version: "?([^"\n]+)"?$', (ROOT / 'skills/hpc-workflow/SKILL.md').read_text(), re.M).group(1)
+    if not version == package == skill:
+        raise ValueError('Versions differ: pyproject %s, package %s, skill %s' % (version, package, skill))
+    for name in REMOTE_PYTHON:
+        ast.parse((ROOT / name).read_text(), feature_version=(3, 6))
+    bash = shutil.which('bash')
+    shell = [path for path in files() if path.read_bytes().startswith(b'#!/usr/bin/env bash') or path.suffix == '.sh']
+    if bash and sys.platform != 'win32':
+        for path in shell:
+            subprocess.run([bash, '-n', str(path)], check=True)
+    for path in files():
+        if KEY.search(path.read_bytes()):
+            raise ValueError('Private key material in ' + str(path.relative_to(ROOT)))
+    subprocess.run([sys.executable, str(ROOT / 'common/build_skill.py'), '--check'], check=True, capture_output=True)
+    return dict(version=version, files=len(files()), shell_checked=bool(bash and sys.platform != 'win32'))
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--refresh', action='store_true', help='Refresh existing allowlisted hashes after intentional edits')
-    args = parser.parse_args()
-    print(json.dumps(check(refresh=args.refresh), sort_keys=True))
+    print(json.dumps(check(), sort_keys=True))
