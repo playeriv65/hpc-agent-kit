@@ -1,13 +1,17 @@
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import importlib.util
 import json
 import os
 from pathlib import Path
+import random
 import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -321,6 +325,78 @@ class PlanTests(unittest.TestCase):
         output = subprocess.check_output(['bash', '-c', script], universal_newlines=True).splitlines()
         self.assertEqual(output[:2], ['quoted', 'cpu'])
         self.assertIn('--begin=now+1hour', output)
+
+    def test_queued_task_is_part_of_the_request_identity(self):
+        result = self.plan('cpu', '2', '--request', 'ws-1', '--task-id', 'ws-1-train', '--task-window', 'train',
+                           '--', 'python', 'train.py', '--note', "it's literal")
+        fields = result['fields']
+        self.assertEqual((fields['task_id'], fields['task_window']), ('ws-1-train', 'train'))
+        self.assertEqual(base64.b64decode(fields['task_payload']).decode(), "python train.py --note 'it'\"'\"'s literal'")
+        self.assertNotIn('task_id', self.plan('cpu', '2')['fields'])
+        for argv, message in ((['--task-window', 'train', '--', 'true'], 'needs --task-id'),
+                              (['--task-id', 't', '--task-window', 'train'], 'COMMAND'),
+                              (['--', 'true'], 'needs --task-id'),
+                              (['--task-id', 't', '--task-window', 'setup', '--', 'true'], 'task window'),
+                              (['--task-id', '-bad', '--task-window', 'train', '--', 'true'], 'task ID')):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, message):
+                self.plan('cpu', '2', *argv)
+
+
+class QueuedTaskTests(unittest.TestCase):
+    """bind --ready starts the queued task through the task runner; failures never break the bootstrap."""
+
+    def setUp(self):
+        self.module = module('allocation')
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        self.root = self.state / 'allocations'; self.root.mkdir()
+        self.job = str(700000000 + random.randrange(100000000))
+        with patch.dict(os.environ, SITE_CONFIG):
+            fields = self.module.plan(['cpu', '2', '--request', 'ws-q', '--task-id', 'ws-q-run', '--task-window', 'run',
+                                       '--', 'bash', '-c', 'echo ran >> "$0"', str(self.state / 'count')])['fields']
+        args = argparse.Namespace(request='ws-q', socket='isolated', target='test:allocate', command=['/bin/true'],
+                                  field=[key + '=' + value for key, value in sorted(fields.items())])
+        with patch.object(self.module, 'queue', return_value=[]), patch.object(self.module, 'command', return_value='bash|123'),                 patch.object(self.module.subprocess, 'run', return_value=argparse.Namespace(returncode=1)),                 patch.object(self.module.subprocess, 'check_call'):
+            self.record = self.module.submit(self.root, args)
+        self.env = dict(os.environ, MSI_ALLOCATE_STATE_DIR=str(self.state), SLURM_JOB_ID=self.job,
+                        HPC_ALLOCATION_COMMENT=self.record['comment'], MSI_WORKSPACE=str(self.state))
+
+    def bind(self):
+        return subprocess.run([sys.executable, str(HELPERS / 'allocation'), 'bind', 'ws-q', '--job', self.job, '--ready'],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+
+    def task(self):
+        return json.loads(subprocess.run([sys.executable, str(HELPERS / 'agent-state'), 'task', 'ws-q-run'], env=self.env,
+                                         stdout=subprocess.PIPE, universal_newlines=True).stdout)
+
+    def test_ready_workspace_runs_the_task_once(self):
+        self.assertEqual(self.task()['phase'], 'queued')
+        socket_name = 'alloc-' + self.job
+        subprocess.check_call(['tmux', '-L', socket_name, 'new-session', '-d', '-s', 'work', '-n', 'setup',
+                               'bash', '--noprofile', '--norc'])
+        self.addCleanup(subprocess.call, ['tmux', '-L', socket_name, 'kill-server'])
+        subprocess.check_call(['tmux', '-L', socket_name, 'set-environment', '-g', 'SLURM_JOB_ID', self.job])
+        for _ in range(2):
+            result = self.bind()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['task_dispatch']['exit_code'], 0, result.stdout)
+            done = self.state / 'completions/ws-q-run.done'
+            for _ in range(100):
+                if done.exists(): break
+                time.sleep(0.1)
+        record = self.task()
+        self.assertEqual((record['phase'], record['exit_code'], record['window']), ('completed', 0, 'run'))
+        self.assertEqual((self.state / 'count').read_text(), 'ran\n')
+        self.assertEqual(json.loads((self.root / 'ws-q.json').read_text())['phase'], 'ready')
+
+    def test_failed_dispatch_is_recorded_and_bind_still_succeeds(self):
+        result = self.bind()  # no compute tmux: the runner refuses
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['phase'], 'ready')
+        record = self.task()
+        self.assertEqual(record['phase'], 'dispatch_failed')
+        self.assertIn('inner tmux unavailable', record['dispatch']['output'])
+        self.assertFalse((self.state / 'count').exists())
 
 
 class HealthTests(unittest.TestCase):

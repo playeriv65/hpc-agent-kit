@@ -2,12 +2,14 @@
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import uuid
 
 import kit_fixture
 
@@ -41,6 +43,17 @@ fi
 echo call >> "$HOME/sbatch.calls"
 printf '%s\\n' "$@" > "$HOME/sbatch.args"; cp "${@: -1}" "$HOME/job.sbatch"; echo 4242''',
 }
+
+# salloc grants FAKE_JOB_ID once $HOME/go exists, then runs the step command as srun would.
+SALLOC = '''#!/bin/bash
+echo call >> "$HOME/salloc.calls"
+printf 'salloc: Granted job allocation %s\n' "$FAKE_JOB_ID"
+while [[ ! -e "$HOME/go" ]]; do sleep 0.1; done
+while (($#)) && [[ "$1" != srun ]]; do shift; done
+shift
+while [[ "${1:-}" == --* ]]; do shift; done
+SLURM_JOB_ID="$FAKE_JOB_ID" exec "$@"
+'''
 
 
 class CliTests(unittest.TestCase):
@@ -232,6 +245,47 @@ class CliTests(unittest.TestCase):
         out, _ = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 1, out)
         self.assertIn('local disk', out)
+
+    def test_workspace_create_queues_a_task_the_cluster_starts_when_ready(self):
+        self.deploy()
+        job, label = str(800000000 + random.randrange(100000000)), 'hpc-test-' + uuid.uuid4().hex[:10]
+        salloc = Path(self.env['PATH'].split(':')[0]) / 'salloc'
+        salloc.write_text(SALLOC); salloc.chmod(0o700)
+        for socket_name in (label, 'alloc-' + job):
+            self.addCleanup(subprocess.call, ['tmux', '-L', socket_name, 'kill-server'], stderr=subprocess.DEVNULL)
+        env = dict(MSI_REMOTE_SOCKET=label, MSI_REMOTE_SESSION='login', FAKE_JOB_ID=job, MSI_ALLOCATE_AUTOSAVE_INTERVAL='3600',
+                   HPC_ALLOWED_LOCAL_PREFIX=str(self.root / 'holder-site/local/tester') + '/',
+                   MSI_LOCAL_SNAPSHOT_ARCHIVE=str(self.root / 'archive/workspace.tar.zst'))
+        count = self.root / 'count'
+        create = ('workspace', 'create', '--cpu', '2', '--time', '00:15:00', '--request', 'ws-q', '--task-name', 'smoke',
+                  '--', 'bash', '-c', 'echo ran >> "$0"; echo done', str(count))
+        started = time.monotonic()
+        result = self.hpc(*create, **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIn('task ID: ws-q-smoke', result.stderr)
+        queued = json.loads(self.hpc('task', 'show', 'ws-q-smoke', '--json').stdout)
+        self.assertEqual((queued['phase'], queued['workspace'], queued['window']), ('queued', 'ws-q', 'smoke'))
+        # No client call from here on: the allocation starts and its bootstrap dispatches the task.
+        (self.remote / 'go').touch()
+        done = self.remote / '.local/state/msi-allocate/completions/ws-q-smoke.done'
+        for _ in range(900):
+            if done.exists(): break
+            time.sleep(0.1)
+        evidence = [self.remote / '.local/state/msi-allocate/allocations/ws-q.log', self.remote / ('logs/msi/autosave-' + job + '.log')]
+        self.assertTrue(done.exists(), '\n'.join(path.read_text(errors='replace') for path in evidence if path.exists()))
+        shown = json.loads(self.hpc('task', 'show', 'ws-q-smoke', '--json').stdout)
+        self.assertEqual((shown['phase'], shown['exit_code'], shown['job_id']), ('completed', 0, job))
+        self.assertIn('done', self.hpc('task', 'logs', 'ws-q-smoke').stdout)
+        workspace = self.hpc('workspace', 'show', 'ws-q', **env).stdout
+        self.assertIn('task        ws-q-smoke in window smoke; dispatched', workspace)
+        replay = self.hpc(*create, **env)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(((self.remote / 'salloc.calls').read_text(), count.read_text()), ('call\n', 'ran\n'))
+        changed = self.hpc(*create[:-2], 'echo other', str(count), **env)
+        self.assertNotEqual(changed.returncode, 0, changed.stdout)
+        self.assertIn('changed configuration', changed.stderr + changed.stdout)
+        self.assertEqual(self.hpc('workspace', 'create', '--cpu', '2', '--task-name', 'x').returncode, 2)
 
     def test_checkpoint_dir_on_local_disk_is_refused(self):
         self.deploy()

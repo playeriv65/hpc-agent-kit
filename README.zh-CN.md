@@ -15,6 +15,7 @@
 - 代码、环境和缓存放在作业本地的高速盘上，不占满 home。
 - 启动时恢复经过校验的快照，分配期间自动保存。
 - 断线后复用分配 ID 和任务 ID，避免重复工作。
+- 随工作区请求排队一个任务：分配一就绪，集群就启动它，本机可以休眠。
 - 站点要求交互式 MFA 时，在常开主机上认证一次；普通调用复用这条连接，从不弹出认证。
 
 agent 留在你自己的机器上，集群只运行 kit 的辅助脚本和你的任务。`AGENTS.md` 是操作约定。
@@ -60,6 +61,10 @@ hpc workspace create --cpu 8 --time 04:00:00 --request ws-001
 hpc task run --workspace ws-001 --name train --id task-001 --wait -- python train.py
 hpc task logs task-001 --follow
 hpc workspace release ws-001
+
+hpc workspace create --gpu a100:1 --time 08:00:00 --request ws-002 \
+  --task-name train -- python train.py      # 立即返回；就绪后任务 ws-002-train 自动启动
+hpc task show ws-002-train
 
 hpc job submit --gpu h100:2 --time 24:00:00 --name run1 \
   --checkpoint-dir /persistent/run1/ckpt -- uv run python train.py

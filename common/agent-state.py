@@ -25,14 +25,45 @@ def capture(argv, timeout=30):
         return None, str(error)
 
 
-def task(state, request):
+def queued_tasks(state):
+    """Tasks queued with workspace requests, by task ID: (allocation record, its spec)."""
+    found = {}
+    for path in sorted((state / "allocations").glob("*.json")):
+        try:
+            record = json.loads(path.read_text())
+            spec = record["identity"]["spec"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if spec.get("task_id"):
+            found[spec["task_id"]] = (record, spec)
+    return found
+
+
+def queued(result, record, spec):
+    """A task the bootstrap has not dispatched: queued until the workspace is ready."""
+    dispatch = record.get("task_dispatch") or {}
+    if dispatch and dispatch.get("exit_code") != 0:
+        phase = "dispatch_failed"
+    elif record.get("phase") == "terminal":
+        phase = "never_started"
+    else:
+        phase = "queued"
+    result.update(phase=phase, workspace=record["request_id"], job_id=record.get("job_id"), window=spec["task_window"],
+                  command=base64.b64decode(spec["task_payload"]).decode(), workspace_phase=record.get("phase"))
+    if dispatch:
+        result["dispatch"] = dispatch
+    return result
+
+
+def task(state, request, pending=None):
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", request):
         raise ValueError("invalid request ID")
     directory = state / "requests" / request
     result = {"schema_version": 1, "cluster": SITE, "request_id": request,
               "phase": "not_found", "exit_code": None}
     if not (directory / "identity").exists():
-        return result
+        pending = queued_tasks(state) if pending is None else pending
+        return queued(result, *pending[request]) if request in pending else result
     job, window, payload = (directory / "identity").read_text().strip().split("\t", 2)
     result.update(job_id=job, window=window, command=base64.b64decode(payload).decode(),
                   log_path=str(directory / "output.log"), phase="unknown")
@@ -47,13 +78,16 @@ def task(state, request):
 
 
 def tasks(state, job=""):
-    """List durable task records, newest first, optionally for one job."""
+    """List durable task records, newest first, optionally for one job; queued tasks come first."""
     records = []
-    for directory in (state / "requests").glob("*/identity"):
-        record = task(state, directory.parent.name)
+    pending = queued_tasks(state)
+    names = set(directory.parent.name for directory in (state / "requests").glob("*/identity")) | set(pending)
+    for name in names:
+        record = task(state, name, pending)
         if not job or record.get("job_id") == job:
             records.append(record)
-    records.sort(key=lambda record: record.get("updated_at", ""), reverse=True)
+    records.sort(key=lambda record: (record["phase"] in ("queued", "dispatch_failed", "never_started"),
+                                     record.get("updated_at", "")), reverse=True)
     return {"schema_version": 1, "cluster": SITE, "tasks": records}
 
 

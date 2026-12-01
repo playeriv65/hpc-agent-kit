@@ -18,6 +18,7 @@ allocation starts.
 - Put code, environments and caches on fast, job-local disk instead of filling home.
 - Restore verified snapshots at bootstrap and autosave during the allocation.
 - Reuse allocation and task IDs after disconnects, avoiding duplicate work.
+- Queue a task with a workspace request: the cluster starts it as soon as the allocation is ready, while your machine may sleep.
 - Authenticate once on an always-on host when the site requires interactive MFA; ordinary calls reuse that connection and never prompt.
 
 The agent stays on your machine. The cluster runs the kit's helpers and your
@@ -71,6 +72,10 @@ hpc workspace create --cpu 8 --time 04:00:00 --request ws-001
 hpc task run --workspace ws-001 --name train --id task-001 --wait -- python train.py
 hpc task logs task-001 --follow
 hpc workspace release ws-001
+
+hpc workspace create --gpu a100:1 --time 08:00:00 --request ws-002 \
+  --task-name train -- python train.py      # returns at once; task ws-002-train starts when ready
+hpc task show ws-002-train
 
 hpc job submit --gpu h100:2 --time 24:00:00 --name run1 \
   --checkpoint-dir /persistent/run1/ckpt -- uv run python train.py

@@ -60,6 +60,26 @@ Pending: a GPU batch job and a GPU workspace on this version (every GPU estimate
 was more than one hour away), the checkpoint signal on a real time limit, and
 `hpc auth login` against a real expired master (fixture-tested only).
 
+## Version 0.7.0: tasks queued with a workspace request (MSI)
+
+Version 0.7.0 adds `hpc workspace create ... --task-name WINDOW [--task-id TASK]
+-- COMMAND`: the task is part of the allocation request record, and the
+workspace bootstrap dispatches it through the task runner once the workspace is
+ready, without any client. The Linux suite covers it end to end through the CLI,
+the login tmux holder, a stub `salloc` and the real bootstrap.
+
+Live check on MSI on 2026-11-30 from Windows, with unrelated pending GPU jobs of
+the same user in the queue: `hpc site deploy` committed; a CPU workspace
+(`interactive`, 2 cores, 8G, 5G local disk, workspace-specific archive) with
+task `bash -c 'hostname; sleep 30; echo done'`. `create` returned after 1.9 s
+with the job pending; with no further client call the job started about five
+minutes later, the bootstrap dispatched the task 21 s after the job start and
+it completed with exit 0 (`task show`, `task logs`, `task list`). Replaying the
+same `create` reported the existing request and did not run the task again;
+`release` saved and cancelled the job. A first attempt with the default site
+archive failed in bootstrap because restoring that archive needs more than 5G
+of local disk; its task is reported as `never_started`.
+
 The Linux suite uses synthetic data and stub schedulers with real tmux. Windows
 checks verify the public inventory, versions and syntax compatibility. These
 tests do not consume allocations and do not certify site permissions, actual compute

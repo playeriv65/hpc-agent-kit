@@ -4,7 +4,7 @@ description: Set up, adapt, operate or recover agent-operated Slurm work through
 license: MIT OR MIT-0
 metadata:
   author: playeriv65
-  version: "0.6.0"
+  version: "0.7.0"
   repository: https://github.com/playeriv65/hpc-agent-kit
 ---
 
@@ -31,6 +31,11 @@ MFA. Exit code 5 is a safety guard; read its message instead of retrying.
   --time HH:MM:SS --request ID`, then `hpc task run --workspace ID --name WINDOW
   --id TASK --wait -- COMMAND ...`, `hpc task logs TASK`, `hpc exec --on compute`,
   `hpc snapshot save`, and finally `hpc workspace release ID`.
+- Work that should start whenever the allocation does: `hpc workspace create ...
+  --request ID --task-name WINDOW [--task-id TASK] -- COMMAND ...` returns after
+  submission; the workspace bootstrap on the cluster dispatches the task once
+  ready, so the local machine may disconnect or sleep. Follow with `hpc task show
+  TASK` (`queued`, then the task runner's phases) and `hpc task logs TASK`.
 - Stable long runs: `hpc job submit --gpu TYPE:COUNT --time ... --name NAME
   [--checkpoint-dir PERSISTENT] [--chdir REPO] -- COMMAND ...`; follow with
   `hpc job show ID` and `hpc job logs ID --follow`. The command runs once and its

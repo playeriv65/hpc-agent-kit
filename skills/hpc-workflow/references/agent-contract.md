@@ -32,6 +32,12 @@ not only on login nodes.
 - Use stable task IDs (`hpc task run --id`) and named windows. A repeated ID never
   dispatches again. Inspect durable logs and records; a historical READY or
   running marker is not a current health check.
+- To start work without waiting for the allocation, queue the task with the
+  request: `hpc workspace create ... --request ID --task-name WINDOW [--task-id
+  TASK] -- COMMAND`. It returns after submission; the workspace bootstrap
+  dispatches the task through the task runner once ready, with no client
+  involved. The task ID (default `ID-WINDOW`) is part of the request identity;
+  replay the same create after a disconnect and follow with `hpc task show`.
 - A batch job runs its command once; failure ends the job. Put checkpoints in a
   persistent `--checkpoint-dir`; results land under the site's persistent results
   directory. Establish a job's outcome with `hpc job show` (accounting).

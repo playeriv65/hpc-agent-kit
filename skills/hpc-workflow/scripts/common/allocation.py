@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Durable Slurm request identities; compatible with Python 3.6."""
 import argparse
+import base64
 import datetime
 import fcntl
 import hashlib
@@ -17,6 +18,8 @@ import time
 
 SITE = '@SITE@'
 PREFIX = '@PREFIX@'
+# Sibling helpers are installed as HELPER + name, for example "site-allocate".
+HELPER = '@HELPER@'
 
 
 def now():
@@ -155,7 +158,12 @@ def request_path(root, request):
 
 
 USAGE = ('allocate gpu [TYPE [COUNT [WALLTIME]]] | allocate cpu [CORES [WALLTIME]]; options: '
-         '--request ID --begin TIME --tmp SIZE --mem SIZE --partition NAME --constraint FEATURES --account NAME')
+         '--request ID --begin TIME --tmp SIZE --mem SIZE --partition NAME --constraint FEATURES --account NAME '
+         '[--task-id ID --task-window WINDOW -- COMMAND [ARG...]]')
+IDENT = r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+WINDOW = r'^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$'
+# Windows the bootstrap creates itself; the task runner refuses them.
+BOOTSTRAP_WINDOWS = ('setup', 'autosave')
 WALLTIME = r'^[0-9]+:[0-5][0-9]:[0-5][0-9]$'
 SIZE = r'^[1-9][0-9]*[KMGT]?$'
 NAME = r'^[A-Za-z0-9][A-Za-z0-9_,-]*$'
@@ -170,12 +178,18 @@ def setting(scope, name, default=''):
 def plan(argv):
     """Validate one allocate request against site configuration; return salloc arguments."""
     flags = {'--request': 'request', '--begin': 'begin', '--tmp': 'tmp', '--mem': 'mem',
-             '--partition': 'partition', '--constraint': 'constraint', '--account': 'account'}
-    options = dict(request='', begin='', tmp=None, mem=None, partition=None, constraint=None, account=None)
+             '--partition': 'partition', '--constraint': 'constraint', '--account': 'account',
+             '--task-id': 'task_id', '--task-window': 'task_window'}
+    options = dict(request='', begin='', tmp=None, mem=None, partition=None, constraint=None, account=None,
+                   task_id=None, task_window=None)
     positional = []
+    task_command = []
     index = 0
     while index < len(argv):
         item = argv[index]
+        if item == '--':
+            task_command = argv[index + 1:]
+            break
         if item in flags:
             if index + 1 >= len(argv):
                 raise ValueError(item + ' requires a value')
@@ -258,8 +272,9 @@ def plan(argv):
     if begin and not re.match(r'^[A-Za-z0-9:/ .+-]+$', begin):
         raise ValueError('--begin must use Slurm time syntax')
     request = options['request'] or '%d-%d' % (int(datetime.datetime.now().timestamp() * 1e9), os.getppid())
-    if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$', request):
+    if not re.match(IDENT, request):
         raise ValueError('Invalid allocation request ID')
+    fields.update(task_fields(options['task_id'], options['task_window'], task_command))
     account = options['account'] if options['account'] is not None else setting('', 'ACCOUNT')
     if account and not re.match(NAME, account):
         raise ValueError('--account must be a Slurm account name')
@@ -274,6 +289,21 @@ def plan(argv):
     fields.update(account=account, partition=partition, qos=qos, time=walltime, begin=begin,
                   memory=memory, scratch=tmp, constraint=constraint)
     return dict(request=request, kind=kind, salloc=salloc, fields=fields, env=env)
+
+
+def task_fields(task, window, command):
+    """The task queued with the request; the bootstrap dispatches it once the workspace is ready."""
+    if task is None and window is None and not command:
+        return {}
+    if task is None or window is None or not command:
+        raise ValueError('a queued task needs --task-id ID, --task-window WINDOW and -- COMMAND')
+    if not re.match(IDENT, task):
+        raise ValueError('Invalid task ID')
+    if not re.match(WINDOW, window) or window in BOOTSTRAP_WINDOWS:
+        raise ValueError('Invalid task window: ' + window)
+    # The task runner's payload: the command line, each argument quoted for Bash.
+    payload = base64.b64encode(' '.join(shlex.quote(item) for item in command).encode()).decode()
+    return dict(task_id=task, task_window=window, task_payload=payload)
 
 
 def shell_plan(result):
@@ -401,6 +431,36 @@ def settle(root, job, attempts=5):
         time.sleep(2)  # Accounting can trail the queue by a few seconds.
 
 
+def start_task(root, path, job):
+    """Dispatch the queued task through the task runner; its outcome is recorded, never raised."""
+    spec = json.loads(path.read_text())['identity']['spec']
+    if not spec.get('task_id'):
+        return None
+    runner = Path(__file__).resolve().parent / (HELPER + 'allocate-inner-run')
+    environment = dict(os.environ)
+    environment[PREFIX + '_ALLOCATE_STATE_DIR'] = str(root.parent)
+    try:
+        # The runner never dispatches a task ID twice; a replay only reports the existing task.
+        result = subprocess.run([str(runner), '--job', job, '--window', spec['task_window'], '--request', spec['task_id'],
+                                 '--payload', spec['task_payload']], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                universal_newlines=True, env=environment, timeout=120)
+        dispatch = dict(exit_code=result.returncode, output=result.stdout.strip()[-2000:])
+    except (OSError, subprocess.SubprocessError) as error:
+        dispatch = dict(exit_code=None, output=str(error))
+    dispatch.update(task_id=spec['task_id'], at=now())
+    try:
+        with (root / 'submit.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            record = json.loads(path.read_text())
+            record['task_dispatch'] = dispatch
+            atomic(path, record)
+    except (OSError, ValueError) as error:
+        dispatch['record_error'] = str(error)
+    sys.stderr.write(SITE + '-allocation: task ' + spec['task_id'] + ' dispatch exit ' + str(dispatch['exit_code'])
+                     + ': ' + dispatch['output'] + '\n')
+    return dispatch
+
+
 def hold(root, args):
     path = request_path(root, args.request)
     with (root / 'submit.lock').open('a') as lock:
@@ -492,6 +552,11 @@ def main():
                 else:
                     record = reconcile(record, queue())
                 atomic(path, record)
+        if args.mode == 'bind' and args.ready:
+            # The workspace is ready: start the task queued with the request, outside the request lock.
+            dispatch = start_task(root, path, args.job)
+            if dispatch:
+                record['task_dispatch'] = dispatch
         print(json.dumps(record, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

@@ -29,6 +29,9 @@ Usage:
 
 Options: --request ID  --begin TIME  --tmp SIZE  --mem SIZE  --account NAME
          --partition NAME  --constraint FEATURES
+         --task-id ID --task-window WINDOW -- COMMAND [ARG...]
+           queue a task with the request; the bootstrap dispatches it through
+           allocate-inner-run as soon as the workspace is ready
 Partitions, GPU types, limits and defaults come from allocate.env.
 BEGIN uses Slurm syntax, for example "10:00 09/01/26".
 EOF

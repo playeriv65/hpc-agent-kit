@@ -243,10 +243,18 @@ def cmd_doctor(ctx):
 def cmd_workspace(ctx):
     args, action = ctx.args, ctx.args.workspace_command
     if action == 'create':
-        argv = resource_arguments(args, ctx.site) + ['--request', request_id('ws', args.request)]
+        request = request_id('ws', args.request)
+        argv = resource_arguments(args, ctx.site) + ['--request', request] + queued_task(args, request)
         if args.dry_run:
-            return dry(ctx, 'salloc ' + quote(plan.plan(ctx.site, argv)['salloc']))
-        ctx.info('request ID: ' + argv[-1])
+            planned = plan.plan(ctx.site, argv)
+            text = 'salloc ' + quote(planned['salloc'])
+            if args.command:
+                text += ('\nthen task ' + planned['fields']['task_id'] + ' in window ' + args.task_name
+                         + ' once the workspace is ready: ' + quote(args.command))
+            return dry(ctx, text)
+        ctx.info('request ID: ' + request)
+        if args.command:
+            ctx.info('task ID: ' + argv[argv.index('--task-id') + 1])
         if args.archive:
             # Workspaces running side by side need distinct archives; one writer holds each lease.
             if not re.match(r'^(/|~/)[A-Za-z0-9_./-]+$', args.archive):
@@ -275,6 +283,21 @@ def cmd_workspace(ctx):
         return ctx.remote('job="$(resolve_workspace ' + shlex.quote(args.id) + ')"\n'
                           'helper allocate release --job "$job"' + (' --no-save' if args.no_save else '') + '\n')
     raise HpcError(USAGE, 'unknown workspace command')
+
+
+def queued_task(args, request):
+    """Allocation arguments that queue `-- COMMAND` with the request; the cluster dispatches it when ready."""
+    if not args.command:
+        if args.task_name or args.task_id:
+            raise HpcError(USAGE, '--task-name and --task-id need -- COMMAND')
+        return []
+    if not args.task_name or not NAME.match(args.task_name):
+        raise HpcError(USAGE, '-- COMMAND needs --task-name WINDOW (letters, digits, ., _, -)')
+    # The default task ID follows from the request ID, so a replay names the same task.
+    task = args.task_id or request + '-' + args.task_name
+    if not IDENT.match(task):
+        raise HpcError(USAGE, 'invalid task ID: ' + task)
+    return ['--task-id', task, '--task-window', args.task_name, '--'] + args.command
 
 
 WORKSPACE_SHOW = r'''
@@ -330,9 +353,20 @@ def workspace_show(ctx, ident):
         'state       ' + str(slurm.get('JobState') or '-') + ' on ' + str(slurm.get('NodeList') or '-'),
         'time        ' + str(slurm.get('RunTime') or '-') + ' of ' + str(slurm.get('TimeLimit') or '-'),
         'local disk  ' + str(disk.get('path') or '-') + ' (' + str(disk.get('size') or '-') + ')',
-        'log         ' + str(record.get('log_path'))])
+        'log         ' + str(record.get('log_path'))] + task_lines(record))
     ctx.emit(record, text)
     return 0
+
+
+def task_lines(record):
+    """The task queued with a workspace request and whether the bootstrap dispatched it."""
+    spec = (record.get('identity') or {}).get('spec') or {}
+    if not spec.get('task_id'):
+        return []
+    dispatch = record.get('task_dispatch')
+    state = ('queued until ready' if not dispatch else 'dispatched ' + dispatch['at'] if dispatch.get('exit_code') == 0
+             else 'dispatch failed: ' + str(dispatch.get('output')))
+    return ['task        ' + spec['task_id'] + ' in window ' + spec['task_window'] + '; ' + state]
 
 
 # ---------------------------------------------------------------- tasks
@@ -835,10 +869,14 @@ def build_parser():
 
     workspace = commands.add_parser('workspace', help='persistent interactive allocations') \
         .add_subparsers(dest='workspace_command', metavar='ACTION', required=True)
-    create = command('create', cmd_workspace, 'allocate a workspace (nested tmux, snapshots, autosave)', workspace, True)
+    create = command('create', cmd_workspace, 'allocate a workspace (nested tmux, snapshots, autosave); '
+                     '`--task-name WINDOW -- COMMAND` queues a task the cluster starts when it is ready', workspace, True)
     resource_options(create)
     create.add_argument('--request', metavar='ID', help='stable request ID; reuse it after disconnects')
     create.add_argument('--archive', metavar='PATH', help='snapshot archive for this workspace (default: the site archive)')
+    create.add_argument('--task-name', metavar='WINDOW', help='with -- COMMAND: run it in this window as soon as the '
+                        'workspace is ready, without any client')
+    create.add_argument('--task-id', metavar='TASK', help='stable task ID of -- COMMAND (default: REQUEST-WINDOW)')
     command('list', cmd_workspace, 'workspace requests', workspace).add_argument('--all', action='store_true',
                                                                                  help='include finished requests')
     command('show', cmd_workspace, 'one workspace by request ID or job ID', workspace).add_argument('id')

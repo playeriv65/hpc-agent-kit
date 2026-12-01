@@ -66,7 +66,22 @@ hpc task logs t-001 --follow
 hpc exec --on compute -- nvidia-smi
 hpc snapshot save
 hpc workspace release ws-001       # saves the workspace first unless --no-save
+
+hpc workspace create --cpu 4 --time 02:00:00 --request ws-002 --task-name prep \
+  -- python prep.py                 # returns at once; task ws-002-prep starts when ready
+hpc task show ws-002-prep           # queued, then reserved/running/completed
 ```
+
+`--task-name WINDOW [--task-id TASK] -- COMMAND` queues a task with the request.
+The command returns right after submission and prints the request and task IDs;
+nothing on the client waits. When the bootstrap reports the workspace ready, it
+dispatches the task through the same task runner as `hpc task run`, so the task
+has a durable record, `hpc task logs` and the same replay rule: its ID (default
+`REQUEST-WINDOW`) never dispatches twice. The task belongs to the request
+identity, so a replay with a different task is refused. A failed dispatch is
+recorded in the workspace record and reported by `hpc task show` as
+`dispatch_failed`; the workspace stays up. `never_started` means the allocation
+ended before it became ready.
 
 Other jobs never block a new workspace or batch job. Duplicates are prevented
 per request ID: a replay of `--request ID` reports the existing job and never
