@@ -92,7 +92,15 @@ Resources: `--gpu TYPE[:COUNT]` or `--cpu CORES`, `--time`, `--mem`,
 `--local-disk SIZE`, `--partition` (only configured partitions), `--constraint`,
 `--begin`, `--account`, and `--archive PATH` for a workspace-specific snapshot
 archive: workspaces running side by side need distinct archives, because one
-autosave writer holds each archive's lease. Every request is one task on one node. Login tmux holds
+autosave writer holds each archive's lease. Before submitting (also with
+`--dry-run`), `create` reads the latest committed generation of the archive and
+refuses with exit 5 when the local disk is smaller than the restore needs: the
+recorded unpacked size of the chain plus its largest pack (restore copies each
+pack onto local disk before extracting it), plus `local_disk.restore_margin_percent`
+of the site. The message names the size; pass a larger `--local-disk SIZE`, or
+`--archive PATH` to restore a different archive. An archive without a generation
+passes; a generation committed before 0.7.1 records no unpacked size, so only
+its largest pack is checked. Every request is one task on one node. Login tmux holds
 the allocation in its `allocate` window; each job owns compute tmux
 `alloc-JOB_ID` with `setup`, `autosave` and named task windows. Do not add `srun`
 steps for ordinary work. `release` checks that the job belongs to the user and
@@ -132,8 +140,11 @@ Bootstrap restores and verifies committed snapshots, starts autosave and waits
 for a successful save from the current writer. Defaults are five-minute
 increments, six-hour full compaction and a save before Slurm's end time.
 Immutable generations commit through an atomic pointer; corrupt latest
-generations fall back to verified predecessors. Snapshots exclude `.venv` and
-large model caches.
+generations fall back to verified predecessors. Each generation's manifest
+records the unpacked size of every pack. A snapshot transaction (restore, save,
+incremental save) that fails removes its uncommitted `stage-*` directory under
+`ARCHIVE.generations`; its error stays in the bootstrap or autosave log.
+Snapshots exclude `.venv` and large model caches.
 
 `hpc doctor` checks the deployed release, current compute access, autosave
 process identity, save freshness, current-writer identity and failure counts;

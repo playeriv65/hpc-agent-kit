@@ -287,6 +287,45 @@ class CliTests(unittest.TestCase):
         self.assertIn('changed configuration', changed.stderr + changed.stdout)
         self.assertEqual(self.hpc('workspace', 'create', '--cpu', '2', '--task-name', 'x').returncode, 2)
 
+    def test_workspace_create_refuses_a_local_disk_smaller_than_the_restore(self):
+        self.deploy()
+        archive = self.root / 'archive/workspace.tar.zst'
+        generation = Path(str(archive) + '.generations/gen-20261130T000000000000000-test')
+        (generation / 'full.tar.zst.inc').mkdir(parents=True)
+        with (generation / 'full.tar.zst').open('wb') as stream:
+            stream.truncate(2 ** 30)
+        (generation / 'full.tar.zst.inc/snapshot.snar').write_text('')
+        record = dict(schema_version=1, files={'full.tar.zst': '0', 'full.tar.zst.inc/snapshot.snar': '0'},
+                      unpacked_bytes={'full.tar.zst': 6 * 2 ** 30})
+        (generation / 'manifest.json').write_text(json.dumps(record))
+        Path(str(archive) + '.current').symlink_to(generation)
+        env = dict(MSI_LOCAL_SNAPSHOT_ARCHIVE=str(archive))
+        create = ('workspace', 'create', '--cpu', '2', '--mem', '8G', '--time', '00:15:00')
+        # (6G unpacked + 1G largest pack) * 1.2 = 8.4G
+        for extra in ((), ('--dry-run',)):
+            result = self.hpc(*create, '--local-disk', '5G', *extra, **env)
+            self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+            self.assertIn('needs 9G', result.stderr)
+            self.assertIn('--local-disk 9G', result.stderr)
+            self.assertIn('--archive PATH', result.stderr)
+        self.assertFalse((self.remote / 'salloc.calls').exists())
+        self.assertEqual(list((self.remote / '.local/state/msi-allocate/allocations').glob('*.json')), [])
+        result = self.hpc(*create, '--local-disk', '9G', '--dry-run', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('holds the restore of ' + generation.name, result.stdout)
+        result = self.hpc(*create, '--local-disk', '5G', '--archive', '~/fresh/workspace.tar.zst', '--dry-run', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('has no generation to restore', result.stdout)
+        # A generation committed before unpacked sizes were recorded still needs its staged pack.
+        del record['unpacked_bytes']
+        (generation / 'manifest.json').write_text(json.dumps(record))
+        result = self.hpc(*create, '--local-disk', '1G', '--dry-run', **env)
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn('needs at least 2G', result.stderr)
+        (generation / 'invalid').touch()
+        result = self.hpc(*create, '--local-disk', '1G', '--dry-run', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_checkpoint_dir_on_local_disk_is_refused(self):
         self.deploy()
         result = self.hpc('job', 'submit', '--cpu', '4', '--name', 'bad', '--checkpoint-dir',

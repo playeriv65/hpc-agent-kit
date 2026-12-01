@@ -4,7 +4,7 @@ description: Set up, adapt, operate or recover agent-operated Slurm work through
 license: MIT OR MIT-0
 metadata:
   author: playeriv65
-  version: "0.7.0"
+  version: "0.7.1"
   repository: https://github.com/playeriv65/hpc-agent-kit
 ---
 

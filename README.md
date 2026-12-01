@@ -113,7 +113,8 @@ starts periodic saves: five-minute increments, six-hour full compaction and a sa
 before the job deadline. Batch jobs share the site toolchain and local-disk steps
 but run no tmux, autosave or keepalive. Local disk is transparent: the site file
 declares how to request it, and code sees the directory as `HPC_LOCAL_DIR`. A site
-without local disk fails clearly; nothing falls back to home.
+without local disk fails clearly; nothing falls back to home. `hpc workspace create`
+refuses, before submitting, a local disk too small to restore the archive.
 
 For interactive MFA, an always-on host keeps the authenticated SSH master. Read
 the [persistent SSH guide](docs/msi-persistent-ssh.md) for login ownership,

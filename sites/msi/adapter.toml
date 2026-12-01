@@ -109,6 +109,9 @@ checkpoint_signal_seconds = 300
 root = "/scratch.local"
 size_option = "--tmp"
 default_size = "100G"
+# `hpc workspace create` refuses a local disk smaller than the snapshot restore
+# (unpacked chain plus the largest staged pack) plus this margin.
+restore_margin_percent = 20
 # {job} expands to the Slurm job ID; $USER expands on the compute node.
 workspace_dir = "/scratch.local/$USER/hpc-workspace-{job}"
 job_dir = "/scratch.local/$USER/hpc-job-{job}"

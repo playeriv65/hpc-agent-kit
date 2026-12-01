@@ -117,6 +117,7 @@ class SnapshotTests(unittest.TestCase):
                     **{site.upper() + '_LOCAL_SNAPSHOT_TEST_FAILPOINT': 'before_commit'})
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(Path(archive + '.current').resolve(), second)
+                self.assertEqual(list(Path(archive + '.generations').glob('stage-*')), [])
                 run('restore', archive)
                 self.assertEqual(marker.read_text(), 'latest')
                 # A truncated newest incremental falls back automatically.
@@ -134,6 +135,60 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(len(valid), 3)
                 self.assertTrue(newest.exists())
                 run('verify', archive)
+
+    def test_failed_restore_removes_its_stage_and_keeps_generations(self):
+        for site in ('msi', 'psc'):
+            with self.subTest(site=site), tempfile.TemporaryDirectory() as temporary:
+                fixture = Path(temporary)
+                workspace = fixture / 'base/workspace'; workspace.mkdir(parents=True)
+                (workspace / 'value.txt').write_text('saved')
+                archive = str(fixture / 'archive/test.tar.zst')
+                saved = self.generation_run(site, fixture, 'save', archive)
+                self.assertEqual(saved.returncode, 0, saved.stdout)
+                committed = Path(archive + '.current').resolve()
+                before = {p: p.read_bytes() for p in committed.rglob('*') if p.is_file()}
+                # Extraction runs out of local disk, as on an undersized --tmp request.
+                stubs = fixture / 'stubs'; stubs.mkdir()
+                (stubs / 'tar').write_text('#!/bin/bash\nif [[ " $* " == *" -xf "* ]]; then\n'
+                                           '  echo "tar: ./workspace/value.txt: Cannot write: No space left on device" >&2; exit 2\n'
+                                           'fi\nexec /usr/bin/env PATH="$REAL_PATH" tar "$@"\n')
+                (stubs / 'tar').chmod(0o700)
+                result = self.generation_run(site, fixture, 'restore', archive,
+                                             PATH=str(stubs) + ':' + os.environ['PATH'], REAL_PATH=os.environ['PATH'])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('No space left on device', result.stdout)
+                self.assertIn('removed uncommitted', result.stdout)
+                self.assertEqual(list(Path(archive + '.generations').glob('stage-*')), [])
+                self.assertEqual(Path(archive + '.current').resolve(), committed)
+                self.assertEqual({p: p.read_bytes() for p in committed.rglob('*') if p.is_file()}, before)
+                self.assertEqual(self.generation_run(site, fixture, 'verify', archive).returncode, 0)
+
+    def test_manifest_records_unpacked_bytes_and_reuses_unchanged_packs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            workspace = fixture / 'base/workspace'; workspace.mkdir(parents=True)
+            (workspace / 'big').write_bytes(b'x' * 300000)
+            archive = str(fixture / 'test.tar.zst')
+            def run(*args):
+                r = self.generation_run('msi', fixture, *args)
+                self.assertEqual(r.returncode, 0, r.stdout)
+            def manifest():
+                return json.loads((Path(archive + '.current').resolve() / 'manifest.json').read_text())
+            def stream_bytes(name):
+                path = Path(archive + '.current').resolve() / name
+                return len(subprocess.run(['zstd', '-dcq', str(path)], stdout=subprocess.PIPE, check=True).stdout)
+            run('save', archive)
+            full = manifest()['unpacked_bytes']
+            self.assertEqual(full, {'full.tar.zst': stream_bytes('full.tar.zst')})
+            self.assertGreater(full['full.tar.zst'], 300000)
+            (workspace / 'more').write_bytes(b'y' * 100000)
+            run('incsave', archive)
+            unpacked = manifest()['unpacked_bytes']
+            self.assertEqual(unpacked['full.tar.zst'], full['full.tar.zst'])
+            [inc] = [name for name in unpacked if name != 'full.tar.zst']
+            self.assertEqual(unpacked[inc], stream_bytes(inc))
+            run('restore', archive)
+            self.assertEqual(manifest()['unpacked_bytes'], unpacked)
 
     def test_retention_keeps_an_independent_previous_full_chain(self):
         with tempfile.TemporaryDirectory() as temporary:

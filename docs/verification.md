@@ -80,6 +80,25 @@ same `create` reported the existing request and did not run the task again;
 archive failed in bootstrap because restoring that archive needs more than 5G
 of local disk; its task is reported as `never_started`.
 
+## Version 0.7.1: restore-sized local disk and failed-stage cleanup (MSI)
+
+That failure left an uncommitted `stage-*` directory under the archive's
+generations. Version 0.7.1 removes the stage of any failed snapshot transaction
+(the error stays in the log; committed generations are untouched), records each
+pack's unpacked size in the generation manifest, and makes `hpc workspace create`
+refuse (exit 5) before submitting when the local disk cannot hold the restore.
+The Linux suite covers a restore that fails with `No space left on device`, the
+recorded sizes across save, incremental save and restore, and the CLI refusal
+with and without `--dry-run`.
+
+Live check on MSI on 2026-11-30: with the default site archive (latest generation
+committed before 0.7.1, largest pack 10.8G), `create --cpu 2 --mem 8G --time
+00:15:00 --local-disk 5G --dry-run` exited 5 naming at least 13G and both fixes;
+the default 100G and a fresh `--archive` passed. Four leftover `stage-*`
+directories (2026-11-09, 11-10 and 11-30) were removed after confirming that no
+manifest, no writer lock and no kit job existed; their packs were hard links or
+copies of the committed generations and the legacy chain.
+
 The Linux suite uses synthetic data and stub schedulers with real tmux. Windows
 checks verify the public inventory, versions and syntax compatibility. These
 tests do not consume allocations and do not certify site permissions, actual compute

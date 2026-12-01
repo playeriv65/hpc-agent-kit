@@ -1,7 +1,7 @@
 # Immutable generations. Only CURRENT is the commit point; legacy paths are views.
 generation_metadata() {
     python3 - "$@" <<'PY'
-import hashlib, json, os, sys, time
+import hashlib, json, os, subprocess, sys, time
 from pathlib import Path
 action, directory = sys.argv[1:3]
 root = Path(directory)
@@ -37,18 +37,35 @@ if action == 'seal':
     if previous:
         with (previous / 'manifest.json').open() as stream: previous_record = json.load(stream)
         inherited = previous_record['files']
-    def sealed_digest(p):
-        name = str(p.relative_to(root))
+    def unchanged(p, table):
         # The previous generation was verified under the archive lock; only
-        # unchanged pack inodes can reuse its digest. Baselines are never linked.
-        if previous and name in inherited and (previous / name).exists() and os.path.samefile(p, previous / name):
-            return inherited[name]
+        # unchanged pack inodes can reuse its values. Baselines are never linked.
+        name = str(p.relative_to(root))
+        return previous and name in table and (previous / name).exists() and os.path.samefile(p, previous / name)
+    def sealed_digest(p):
+        if unchanged(p, inherited):
+            return inherited[str(p.relative_to(root))]
         value = digest(p)
         with p.open('rb') as stream: os.fsync(stream.fileno())
         return value
+    inherited_unpacked = previous_record.get('unpacked_bytes', {})
+    def sealed_unpacked(p):
+        # Bytes of the uncompressed tar stream: restore extracts at least this
+        # much onto local disk, which `hpc workspace create` checks in advance.
+        if unchanged(p, inherited_unpacked):
+            return inherited_unpacked[str(p.relative_to(root))]
+        process = subprocess.Popen(['zstd', '-dcq', '--', str(p)], stdout=subprocess.PIPE)
+        total = 0
+        for block in iter(lambda: process.stdout.read(8 * 1024 * 1024), b''):
+            total += len(block)
+        process.stdout.close()
+        assert process.wait() == 0, str(p) + ': cannot decompress'
+        return total
     record = dict(schema_version=1, committed_ns=int(time.time()*1e9),
                   baseline_identity=sys.argv[3],
-                  files={str(p.relative_to(root)): sealed_digest(p) for p in files})
+                  files={str(p.relative_to(root)): sealed_digest(p) for p in files},
+                  unpacked_bytes={str(p.relative_to(root)): sealed_unpacked(p)
+                                  for p in files if p.name.endswith('.tar.zst')})
     family = root.name.replace('stage-', 'gen-', 1)
     if previous and os.path.samefile(root / 'full.tar.zst', previous / 'full.tar.zst'):
         family = previous_record.get('full_generation', previous.name)
@@ -185,26 +202,43 @@ transaction_cmd() {
         ensure_base || return $?; echo SNAPSHOT_EMPTY; return
     fi
     stage="$(mktemp -d "$archive.generations/stage-$(date +%Y%m%dT%H%M%S%N)-XXXXXXXX")"
-    if [[ "$action" != save && "$action" != compact ]]; then
-        if [[ -n "$source" ]]; then
-            generation_clone "$source" "$stage"
-            identity="$(generation_metadata identity "$source")"
-            if [[ "$action" == incsave && "$identity" != "$(generation_identity)" ]]; then
-                die 'baseline belongs to another allocation; restore before saving'
+    # A failed transaction removes its uncommitted stage; the error already went
+    # to the caller's log. Publishing renames the stage, so a failure after the
+    # commit point finds no stage and leaves the new generation alone.
+    local rc
+    set +e
+    (
+        set -e
+        if [[ "$action" != save && "$action" != compact ]]; then
+            if [[ -n "$source" ]]; then
+                generation_clone "$source" "$stage"
+                identity="$(generation_metadata identity "$source")"
+                if [[ "$action" == incsave && "$identity" != "$(generation_identity)" ]]; then
+                    die 'baseline belongs to another allocation; restore before saving'
+                fi
+            elif [[ -f "$archive" ]]; then
+                cp -al "$archive" "$stage/full.tar.zst"
+                # Dereference only the top-level compatibility view, never tree links.
+                [[ ! -d "$archive.inc" ]] || cp -a "$archive.inc/." "$stage/full.tar.zst.inc/"
             fi
-        elif [[ -f "$archive" ]]; then
-            cp -al "$archive" "$stage/full.tar.zst"
-            # Dereference only the top-level compatibility view, never tree links.
-            [[ ! -d "$archive.inc" ]] || cp -a "$archive.inc/." "$stage/full.tar.zst.inc/"
         fi
+        case "$action" in
+            restore) restore_cmd "$stage/full.tar.zst" ;;
+            rebaseline) rebaseline_cmd "$stage/full.tar.zst" ;;
+            save|compact) save_cmd "$stage/full.tar.zst" ;;
+            incsave) incsave_cmd "$stage/full.tar.zst" ;;
+            *) die "unknown transaction: $action" ;;
+        esac
+        generation_publish "$archive" "$stage" "$source"
+    )
+    rc=$?
+    set -e
+    if [[ "$rc" != 0 ]]; then
+        if [[ -d "$stage" ]]; then
+            rm -rf -- "$stage"
+            echo "@SITE@-local-snapshot: $action failed (exit $rc); removed uncommitted $stage" >&2
+        fi
+        return "$rc"
     fi
-    case "$action" in
-        restore) restore_cmd "$stage/full.tar.zst" ;;
-        rebaseline) rebaseline_cmd "$stage/full.tar.zst" ;;
-        save|compact) save_cmd "$stage/full.tar.zst" ;;
-        incsave) incsave_cmd "$stage/full.tar.zst" ;;
-        *) die "unknown transaction: $action" ;;
-    esac
-    generation_publish "$archive" "$stage" "$source"
     echo "$archive"
 }

@@ -245,9 +245,13 @@ def cmd_workspace(ctx):
     if action == 'create':
         request = request_id('ws', args.request)
         argv = resource_arguments(args, ctx.site) + ['--request', request] + queued_task(args, request)
+        # Workspaces running side by side need distinct archives; one writer holds each lease.
+        if args.archive and not re.match(r'^(/|~/)[A-Za-z0-9_./-]+$', args.archive):
+            raise HpcError(USAGE, '--archive must be an absolute path on persistent storage')
+        disk = restore_disk_check(ctx)
         if args.dry_run:
             planned = plan.plan(ctx.site, argv)
-            text = 'salloc ' + quote(planned['salloc'])
+            text = 'salloc ' + quote(planned['salloc']) + '\n' + disk
             if args.command:
                 text += ('\nthen task ' + planned['fields']['task_id'] + ' in window ' + args.task_name
                          + ' once the workspace is ready: ' + quote(args.command))
@@ -256,9 +260,6 @@ def cmd_workspace(ctx):
         if args.command:
             ctx.info('task ID: ' + argv[argv.index('--task-id') + 1])
         if args.archive:
-            # Workspaces running side by side need distinct archives; one writer holds each lease.
-            if not re.match(r'^(/|~/)[A-Za-z0-9_./-]+$', args.archive):
-                raise HpcError(USAGE, '--archive must be an absolute path on persistent storage')
             variable = ctx.site.namespace.upper().replace('-', '_') + '_LOCAL_SNAPSHOT_ARCHIVE'
             return ctx.remote('env ' + variable + '="' + args.archive.replace('~/', '$HOME/', 1) + '" '
                               '"$HPC_CORE_BIN/allocate" ' + quote(argv) + '\n')
@@ -283,6 +284,67 @@ def cmd_workspace(ctx):
         return ctx.remote('job="$(resolve_workspace ' + shlex.quote(args.id) + ')"\n'
                           'helper allocate release --job "$job"' + (' --no-save' if args.no_save else '') + '\n')
     raise HpcError(USAGE, 'unknown workspace command')
+
+
+RESTORE_SIZE = r'''python3 - "$archive" <<'HPC_PY'
+import json, os, sys
+archive = sys.argv[1]
+directory = archive + '.generations'
+# The order restore selects in: CURRENT, then newer committed generations first.
+candidates = [os.path.realpath(archive + '.current')] if os.path.lexists(archive + '.current') else []
+if os.path.isdir(directory):
+    candidates += [os.path.join(directory, name) for name in sorted(os.listdir(directory), reverse=True)
+                   if name.startswith('gen-')]
+result = dict(archive=archive, generation=None, unpacked_bytes=None, largest_pack_bytes=None)
+for path in candidates:
+    manifest = os.path.join(path, 'manifest.json')
+    if os.path.exists(os.path.join(path, 'invalid')) or not os.path.isfile(manifest):
+        continue
+    with open(manifest) as stream:
+        record = json.load(stream)
+    unpacked = record.get('unpacked_bytes')
+    result.update(generation=os.path.basename(path), unpacked_bytes=sum(unpacked.values()) if unpacked else None,
+                  largest_pack_bytes=max(os.path.getsize(os.path.join(path, name))
+                                         for name in record['files'] if name.endswith('.tar.zst')))
+    break
+print(json.dumps(result, sort_keys=True))
+HPC_PY
+'''
+
+SIZE_UNITS = dict(K=1, M=2, G=3, T=4)
+
+
+def size_bytes(text):
+    """Bytes of a Slurm size: units are powers of 1024 and a bare number is in megabytes."""
+    unit = text[-1] if text[-1] in SIZE_UNITS else 'M'
+    return int(text.rstrip(''.join(SIZE_UNITS))) * 1024 ** SIZE_UNITS[unit]
+
+
+def restore_disk_check(ctx):
+    """Refuse before submission when the requested local disk cannot hold the snapshot restore.
+
+    Restore copies one compressed pack at a time onto local disk and extracts the
+    chain beside it: it needs the recorded unpacked bytes plus the largest pack,
+    plus the site's margin. A generation committed before unpacked sizes were
+    recorded yields only the pack term; an archive without a generation passes."""
+    args, disk = ctx.args, ctx.site.config['local_disk']
+    requested = args.local_disk or disk['default_size']
+    archive = ('archive="' + args.archive.replace('~/', '$HOME/', 1) + '"\n' if args.archive
+               else archive_line(ctx.site))
+    found = ctx.remote_json(archive + RESTORE_SIZE)
+    if found['generation'] is None:
+        return 'local disk %s; %s has no generation to restore' % (requested, found['archive'])
+    unpacked, pack, margin = found['unpacked_bytes'], found['largest_pack_bytes'], disk['restore_margin_percent']
+    needed = ((unpacked or 0) + pack) * (100 + margin) / 100
+    needed_g = -(-int(needed) // 1024 ** 3)
+    terms = ['unpacked %.1fG' % (unpacked / 1024 ** 3) if unpacked is not None else 'unpacked size not recorded',
+             'largest pack %.1fG' % (pack / 1024 ** 3), '%d%% margin' % margin]
+    summary = '%s %dG (%s)' % ('needs' if unpacked is not None else 'needs at least', needed_g, ', '.join(terms))
+    if size_bytes(requested) < needed:
+        size = ('%dG' if unpacked is not None else 'SIZE well above %dG') % needed_g
+        raise HpcError(REFUSED, 'local disk %s cannot hold the restore of %s, which %s; pass --local-disk %s, '
+                       'or --archive PATH to restore a different archive' % (requested, found['generation'], summary, size))
+    return 'local disk %s holds the restore of %s, which %s' % (requested, found['generation'], summary)
 
 
 def queued_task(args, request):
