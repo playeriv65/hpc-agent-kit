@@ -1,6 +1,6 @@
 [project]
 name = "hpc-agent-kit"
-version = "0.7.1"
+version = "0.7.2"
 description = "Agent-operated Slurm workspaces and batch jobs with durable recovery"
 requires-python = ">=3.12"
 dependencies = []

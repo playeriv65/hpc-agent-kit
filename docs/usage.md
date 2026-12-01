@@ -143,7 +143,13 @@ Immutable generations commit through an atomic pointer; corrupt latest
 generations fall back to verified predecessors. Each generation's manifest
 records the unpacked size of every pack. A snapshot transaction (restore, save,
 incremental save) that fails removes its uncommitted `stage-*` directory under
-`ARCHIVE.generations`; its error stays in the bootstrap or autosave log.
+`ARCHIVE.generations`; its error stays in the bootstrap or autosave log. A writer
+killed by Slurm (SIGKILL, walltime, node loss) runs no cleanup, so every writing
+transaction first removes, under the archive lock, leftover `stage-*` directories
+without a manifest and, when no autosave holds the archive's writer lease, a stale
+`ARCHIVE.autosave.pid`; each removal is logged (`SNAPSHOT_STAGE_REMOVED`,
+`SNAPSHOT_AUTOSAVE_PID_REMOVED`). `gen-*` directories, the current generation and
+a sealed stage stay untouched; `verify` removes nothing.
 Snapshots exclude `.venv` and large model caches.
 
 `hpc doctor` checks the deployed release, current compute access, autosave

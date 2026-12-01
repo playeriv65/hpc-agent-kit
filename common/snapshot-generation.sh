@@ -169,6 +169,33 @@ generation_publish() {
     printf 'SNAPSHOT_COMMITTED generation=%s\n' "$target" >&2
 }
 
+generation_sweep() {
+    # Runs under the archive core lock, which every transaction holds, so no
+    # stage-* belongs to a live transaction: these are leftovers of a writer
+    # killed before its own cleanup (SIGKILL, walltime, node loss). A sealed
+    # stage (manifest.json) and every gen-* stay untouched.
+    local archive="$1" current candidate pid_file
+    current="$(readlink -f "$archive.current" 2>/dev/null || true)"
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" && "$candidate" != "$current" ]] || continue
+        if [[ -e "$candidate/manifest.json" ]]; then
+            echo "SNAPSHOT_STAGE_PRESERVED sealed=$candidate" >&2
+            continue
+        fi
+        rm -rf -- "$candidate"
+        echo "SNAPSHOT_STAGE_REMOVED stage=$candidate" >&2
+    done < <(find "$archive.generations" -mindepth 1 -maxdepth 1 -type d -name 'stage-*' 2>/dev/null | sort)
+    # The autosave lease, not the recorded PID, decides liveness: a writer holds
+    # it for its whole life and the kernel drops it when the writer dies. The
+    # PID file is removed while the lease is held, so a starting writer cannot
+    # lose its fresh record; it waits briefly for the lease.
+    pid_file="$(autosave_pid_path "$archive")"
+    [[ -f "$pid_file" ]] || return 0
+    if (exec 9>"$archive.autosave.core.lock"; flock -n 9 && rm -f -- "$pid_file"); then
+        echo "SNAPSHOT_AUTOSAVE_PID_REMOVED path=$pid_file" >&2
+    fi
+}
+
 transaction_cmd() {
     local action="$1" archive source='' stage selected_rc identity
     # Validate local storage before cloning or verifying network snapshots.
@@ -183,6 +210,8 @@ transaction_cmd() {
     local families_keep="${@PREFIX@_LOCAL_SNAPSHOT_FULL_FAMILIES_KEEP:-2}"
     [[ "$families_keep" =~ ^[0-9]+$ && "$families_keep" -ge 2 ]] || die 'FULL_FAMILIES_KEEP must be at least 2'
     mkdir -p "$archive.generations"
+    # Verification stays read-only; every writing transaction clears leftovers.
+    [[ "$action" == verify ]] || generation_sweep "$archive"
     if source="$(generation_select "$archive")"; then :
     else
         selected_rc=$?

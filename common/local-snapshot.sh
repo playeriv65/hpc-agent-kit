@@ -46,12 +46,15 @@ Notes:
   project environments.
   Existing full snapshots and incremental chains are moved aside only after the
   new full snapshot has been written and verified.
+  Every writing transaction first removes leftover stage-* directories of a
+  killed writer and, when no autosave holds the lease, a stale autosave pid file.
 
 Environment:
   @PREFIX@_LOCAL_SNAPSHOT_COMPACT_SECONDS=21600
   @PREFIX@_LOCAL_SNAPSHOT_GENERATIONS_KEEP=3
   @PREFIX@_LOCAL_SNAPSHOT_END_MARGIN=120
   @PREFIX@_LOCAL_SNAPSHOT_MAX_INCREMENTAL_RATIO=50
+  @PREFIX@_LOCAL_SNAPSHOT_LEASE_WAIT_SECONDS=10
 EOF
 }
 
@@ -138,7 +141,7 @@ with_lock() {
         copy_large_atomic verify_pack snapshot_budget prune_backups reset_incremental_baseline \
         rebaseline_cmd restore_cmd save_cmd compact_cmd incsave_cmd snapshot_health \
         generation_metadata generation_identity generation_select generation_clone \
-        generation_publish transaction_cmd "$1")"
+        generation_publish generation_sweep autosave_pid_path transaction_cmd "$1")"
     printf -v health_assignment '%q' "$archive"
     set +e
     # A fresh Bash process also preserves errexit when autosave calls this
@@ -146,8 +149,9 @@ with_lock() {
     # The kernel owns lock lifetime. Never infer remote lock ownership from PID.
     local -a restore_guard=()
     if [[ "$1" == transaction_cmd && "${2:-}" == restore ]]; then
-        # A new allocation must not replace the baseline of a live writer.
-        restore_guard=(flock -n "$archive.autosave.core.lock")
+        # A new allocation must not replace the baseline of a live writer. The
+        # short wait covers a transaction's momentary probe of a stale lease.
+        restore_guard=(flock -w "${@PREFIX@_LOCAL_SNAPSHOT_LEASE_WAIT_SECONDS:-10}" "$archive.autosave.core.lock")
     fi
     "${restore_guard[@]}" flock -w "${@PREFIX@_LOCAL_SNAPSHOT_LOCK_SECONDS:-120}" "$lock" \
         "$BASH" -euo pipefail -c "$operation_functions; operation=\$1; health_archive=$health_assignment; trap 'rc=\$?; snapshot_health \"\$health_archive\" \"\$operation\" \"\$rc\" || true; exit \"\$rc\"' EXIT; \"\$@\"" -- "$@"
@@ -499,7 +503,8 @@ autosave_cmd() {
 
     archive_resolved="$(archive_path "$archive_arg")"
     exec 7>"${archive_resolved}.autosave.core.lock"
-    flock -n 7 || die "autosave already owns this archive"
+    # Wait briefly: a transaction may hold the lease while it removes a stale PID file.
+    flock -w "${@PREFIX@_LOCAL_SNAPSHOT_LEASE_WAIT_SECONDS:-10}" 7 || die "autosave already owns this archive"
     pid_file="$(autosave_pid_path "$archive_resolved")"
     write_autosave_identity "$pid_file"
     export HPC_SNAPSHOT_AUTOSAVE_ID="$(hostname):$$:$(awk '{print $22}' /proc/$$/stat)"

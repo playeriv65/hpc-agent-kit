@@ -87,7 +87,8 @@ class SnapshotTests(unittest.TestCase):
                 first = Path(archive + '.current').resolve()
                 with subprocess.Popen(['flock', archive + '.autosave.core.lock', 'sleep', '3']) as owner:
                     time.sleep(0.2)
-                    blocked = self.generation_run(site, fixture, 'restore', archive)
+                    blocked = self.generation_run(site, fixture, 'restore', archive,
+                        **{site.upper() + '_LOCAL_SNAPSHOT_LEASE_WAIT_SECONDS': '1'})
                     self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
                     self.assertEqual(Path(archive + '.current').resolve(), first)
                     self.assertIsNone(owner.poll())
@@ -162,6 +163,61 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(Path(archive + '.current').resolve(), committed)
                 self.assertEqual({p: p.read_bytes() for p in committed.rglob('*') if p.is_file()}, before)
                 self.assertEqual(self.generation_run(site, fixture, 'verify', archive).returncode, 0)
+
+    def test_writing_transaction_removes_leftovers_of_a_killed_writer(self):
+        for site in ('msi', 'psc'):
+            with self.subTest(site=site), tempfile.TemporaryDirectory() as temporary:
+                fixture = Path(temporary)
+                workspace = fixture / 'base/workspace'; workspace.mkdir(parents=True)
+                (workspace / 'value.txt').write_text('saved')
+                archive = str(fixture / 'archive/test.tar.zst')
+                lease = archive + '.autosave.core.lock'
+                generations = Path(archive + '.generations')
+                def run(*args, **env):
+                    result = self.generation_run(site, fixture, *args, **env)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    return result
+                run('save', archive)
+                committed = Path(archive + '.current').resolve()
+                # A writer killed by Slurm leaves its stage and its autosave pid file.
+                killed = generations / 'stage-20261111T000000000000000-killed'
+                (killed / 'full.tar.zst.inc').mkdir(parents=True)
+                (killed / 'full.tar.zst').write_bytes(b'partial')
+                sealed = generations / 'stage-20261111T000000000000001-sealed'
+                sealed.mkdir(); (sealed / 'manifest.json').write_text('{}')
+                pid_file = fixture / 'archive/test.autosave.pid'
+                pid_file.write_text('999999\tgone-node\t1\n')
+                # Verification stays read-only.
+                run('verify', archive)
+                self.assertTrue(killed.exists())
+                self.assertTrue(pid_file.exists())
+                # While a writer holds the lease, its pid file is live.
+                with subprocess.Popen(['flock', '-o', lease, 'sleep', '10']) as owner:
+                    time.sleep(0.2)
+                    try:
+                        result = run('save', archive)
+                    finally:
+                        owner.kill()
+                self.assertIn('SNAPSHOT_STAGE_REMOVED stage=' + str(killed), result.stdout)
+                self.assertIn('SNAPSHOT_STAGE_PRESERVED sealed=' + str(sealed), result.stdout)
+                self.assertFalse(killed.exists())
+                self.assertTrue((sealed / 'manifest.json').exists())
+                self.assertTrue(pid_file.exists())
+                self.assertNotIn('SNAPSHOT_AUTOSAVE_PID_REMOVED', result.stdout)
+                self.assertTrue(committed.exists())
+                result = run('incsave', archive)
+                self.assertIn('SNAPSHOT_AUTOSAVE_PID_REMOVED path=' + str(pid_file), result.stdout)
+                self.assertFalse(pid_file.exists())
+                self.assertTrue(sealed.exists())
+                self.assertEqual([p.name for p in generations.glob('stage-*')], [sealed.name])
+                self.assertTrue(committed.exists())
+                run('verify', archive)
+                # A writer starting during the probe waits for the lease instead of failing.
+                with subprocess.Popen(['flock', lease, 'sleep', '1']) as owner:
+                    time.sleep(0.2)
+                    run('restore', archive)
+                    self.assertIsNotNone(owner.poll())
+                self.assertEqual((workspace / 'value.txt').read_text(), 'saved')
 
     def test_manifest_records_unpacked_bytes_and_reuses_unchanged_packs(self):
         with tempfile.TemporaryDirectory() as temporary:

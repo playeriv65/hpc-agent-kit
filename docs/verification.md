@@ -99,6 +99,17 @@ directories (2026-11-09, 11-10 and 11-30) were removed after confirming that no
 manifest, no writer lock and no kit job existed; their packs were hard links or
 copies of the committed generations and the legacy chain.
 
+## Version 0.7.2: leftovers of a killed writer
+
+A job killed by Slurm (SIGKILL, walltime, node loss) never runs the cleanup of a
+failed transaction. From 0.7.2 every writing transaction, under the archive lock,
+removes leftover `stage-*` directories without a manifest and, when the autosave
+writer lease is free, a stale autosave pid file; each removal is logged. A writer
+starting during that momentary lease probe waits up to
+`MSI_LOCAL_SNAPSHOT_LEASE_WAIT_SECONDS` (site prefix; default 10) instead of failing. The Linux suite
+covers a killed stage, a sealed stage, a pid file while the lease is held and after
+it is released, a read-only `verify`, and a restore that waits for the lease.
+
 The Linux suite uses synthetic data and stub schedulers with real tmux. Windows
 checks verify the public inventory, versions and syntax compatibility. These
 tests do not consume allocations and do not certify site permissions, actual compute
