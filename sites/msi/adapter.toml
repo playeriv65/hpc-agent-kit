@@ -100,6 +100,10 @@ counts = [1, 2, 3, 4, 5, 6, 7, 8]
 partition = "interactive-gpu"
 counts = [1, 2, 3, 4]
 
+[jobs]
+# Slurm sends USR1 this many seconds before the limit when --checkpoint-dir is given.
+checkpoint_signal_seconds = 300
+
 [local_disk]
 # Node-local disk-backed storage, requested per job with --tmp.
 root = "/scratch.local"

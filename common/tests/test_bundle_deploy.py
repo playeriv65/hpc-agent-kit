@@ -195,7 +195,11 @@ def atomic(path, data, mode=0o600):
             with self.assertRaisesRegex(ValueError, 'Bundle changed'):
                 deploy.freeze(bundle)
             fake = root / 'fake'; fake.mkdir(); busy = root / 'busy'
-            queue = fake / 'squeue'; queue.write_text('#!/bin/bash\nif [[ -f "' + str(busy) + '" ]]; then echo "123|RUNNING"; fi\n'); queue.chmod(0o700)
+            # Unrelated running jobs and pending kit jobs never block; a running kit job does.
+            queue = fake / 'squeue'
+            queue.write_text('#!/bin/bash\necho "120|RUNNING|"; echo "121|PENDING|hpc-core:x:1"\n'
+                             'if [[ -f "' + str(busy) + '" ]]; then echo "123|RUNNING|hpc-job:x:2"; fi\n')
+            queue.chmod(0o700)
             target = home / '.local/bin' / (data['name'] + '-allocate'); target.parent.mkdir(parents=True); target.write_text('old release')
             env = dict(os.environ, HOME=str(home), PATH=str(fake) + ':' + os.environ['PATH'])
             script = 'PAYLOAD = ' + repr(base64.b64encode(json.dumps(payload).encode()).decode()) + '\n' + deploy.REMOTE
@@ -206,5 +210,5 @@ def atomic(path, data, mode=0o600):
             self.assertEqual(target.read_text(), files['bin/' + target.name])
             busy.touch()
             result = subprocess.run(['python3', '-'], input=script, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-            self.assertNotEqual(result.returncode, 0); self.assertIn('Live jobs exist', result.stdout)
+            self.assertNotEqual(result.returncode, 0); self.assertIn('Kit-managed jobs are running', result.stdout)
             self.assertEqual(target.read_text(), files['bin/' + target.name])

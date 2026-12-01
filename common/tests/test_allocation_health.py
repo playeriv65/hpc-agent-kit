@@ -59,13 +59,15 @@ class AllocationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'changed configuration'):
                 self.module.submit(self.root, self.args)
 
-    def test_other_request_and_unknown_queue_fail_closed(self):
+    def test_other_jobs_and_requests_do_not_block_and_unknown_queue_fails_closed(self):
         self.reserve(); self.args.request = 'second'
-        with patch.object(self.module, 'queue', return_value=[]), patch.object(self.module, 'command', return_value=''), self.assertRaisesRegex(RuntimeError, 'requires recovery'):
-            self.module.submit(self.root, self.args)
         with patch.object(self.module, 'queue', side_effect=RuntimeError('scheduler offline')), self.assertRaisesRegex(RuntimeError, 'scheduler offline'):
             self.module.submit(self.root, self.args)
         self.assertFalse((self.root / 'second.json').exists())
+        others = [dict(job_id='77', slurm_state='RUNNING', node='n1', name='unrelated-research')]
+        with patch.object(self.module, 'queue', return_value=others), patch.object(self.module, 'command', return_value='bash|123'),                 patch.object(self.module.subprocess, 'run', return_value=argparse.Namespace(returncode=1)),                 patch.object(self.module.subprocess, 'check_call') as dispatch:
+            record = self.module.submit(self.root, self.args)
+        self.assertEqual((record['request_id'], record['phase'], dispatch.call_count), ('second', 'dispatched', 2))
 
     def test_disconnect_recovers_pending_job_by_comment_and_owner(self):
         record = self.reserve()
@@ -229,12 +231,12 @@ class AllocationTests(unittest.TestCase):
                 self.assertEqual(restored['phase'], 'submission_unknown')
                 self.assertIsNone(restored['job_id'])
                 self.assertRegex(restored['recovery'], message)
-                self.args.request = 'next'
+                # Replaying the same request ID never dispatches a second submission.
                 with patch.object(self.module, 'queue', return_value=[]), self.scheduler(accounting=accounting), \
-                        self.assertRaisesRegex(RuntimeError, r'requires recovery \(submission_unknown: .*' + message):
-                    self.module.submit(self.root, self.args)
-                self.assertFalse((self.root / 'next.json').exists())
-                self.args.request = 'stable'
+                        patch.object(self.module.subprocess, 'check_call') as dispatch:
+                    replayed = self.module.submit(self.root, self.args)
+                dispatch.assert_not_called()
+                self.assertEqual(replayed['phase'], 'submission_unknown')
 
     def test_unbound_record_without_job_after_holder_ended_is_finished(self):
         record = self.reserve(); record.update(holder_started_at='x', holder_ended_at='y', holder_exit_code=1)

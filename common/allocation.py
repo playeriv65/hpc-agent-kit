@@ -307,15 +307,13 @@ def submit(root, args):
         record = reconcile(record, jobs)
         atomic(path, record)
         return record
+    # Other jobs and requests never block a new request ID; duplicates are
+    # prevented per request ID above. Only an in-progress deployment does.
     for previous in root.glob('*.json'):
-        record = reconcile(json.loads(previous.read_text()), jobs)
-        atomic(previous, record)
-        if record['phase'] != 'terminal':
+        record = json.loads(previous.read_text())
+        if record.get('deployment_guard') and record.get('phase') != 'terminal':
             raise RuntimeError('Existing allocation request ' + record['request_id'] + ' requires recovery ('
-                               + record['phase'] + (': ' + record['recovery'] if record.get('recovery') else '')
-                               + '); no submission')
-    if jobs:
-        raise RuntimeError('Existing jobs found; inspect and reuse with --job; no submission')
+                               + record['phase'] + ': a deployment is in progress); no submission')
     name = spec.get('job_name') or 'hpc-' + SITE + '-' + hashlib.sha256(args.request.encode()).hexdigest()[:20]
     if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$', name):
         raise ValueError('Invalid allocation job name')

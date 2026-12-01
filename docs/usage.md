@@ -39,10 +39,15 @@ connections. See [persistent SSH](msi-persistent-ssh.md).
 
 ```sh
 hpc site deploy --dry-run      # rendered release versus installed hashes
-hpc site deploy                # refuses live jobs; prints the backup path
+hpc site deploy                # refuses while kit jobs run; prints the backup path
 hpc site rollback BACKUP       # restore that exact prior installation
 hpc doctor                     # deployed release matches this kit, routes, autosave
 ```
+
+`deploy` and `rollback` refuse (exit 5) while a kit-managed job (Slurm comment
+`hpc-core:` or `hpc-job:`) is RUNNING, while an allocation reservation has no
+bound job, and while an archive writer holds its lease. Pending kit jobs and
+unrelated jobs never block.
 
 Helpers install off `PATH` under `~/.local/share/hpc-agent-kit/NAMESPACE/bin`;
 configuration under `~/.config/NAMESPACE-allocate/` is rendered from the site
@@ -63,9 +68,16 @@ hpc snapshot save
 hpc workspace release ws-001       # saves the workspace first unless --no-save
 ```
 
+Other jobs never block a new workspace or batch job. Duplicates are prevented
+per request ID: a replay of `--request ID` reports the existing job and never
+submits again, also when the earlier outcome is unknown. Without `--request` a
+fresh ID is generated and printed on stderr; persist it.
+
 Resources: `--gpu TYPE[:COUNT]` or `--cpu CORES`, `--time`, `--mem`,
 `--local-disk SIZE`, `--partition` (only configured partitions), `--constraint`,
-`--begin`, `--account`. Every request is one task on one node. Login tmux holds
+`--begin`, `--account`, and `--archive PATH` for a workspace-specific snapshot
+archive: workspaces running side by side need distinct archives, because one
+autosave writer holds each archive's lease. Every request is one task on one node. Login tmux holds
 the allocation in its `allocate` window; each job owns compute tmux
 `alloc-JOB_ID` with `setup`, `autosave` and named task windows. Do not add `srun`
 steps for ordinary work. `release` checks that the job belongs to the user and
@@ -95,8 +107,8 @@ however the job ends. The log is `RESULTS/jobs/NAME-JOB_ID-TIMESTAMP.log`. With
 before the time limit and `job-run` forwards it to the command. `--after` adds
 `--dependency=afterok:JOB_ID`.
 
-`hpc estimate` uses the same resource options with `sbatch --test-only`;
-nothing is submitted. `hpc queue` shows partition load, free GPUs per type and
+`hpc estimate` resolves the same resource options locally and runs
+`sbatch --test-only`; nothing is submitted and no deployed helper is needed. `hpc queue` shows partition load, free GPUs per type and
 pending depth for the configured partitions.
 
 ## Backups and health

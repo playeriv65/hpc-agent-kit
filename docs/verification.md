@@ -36,6 +36,30 @@ no aliases. `release` ends a job after owner and request-identity checks, and a
 release may retire helpers of an earlier layout into its backup. The contract
 lives only in `AGENTS.md`.
 
+## Version 0.6.0: the `hpc` command (MSI)
+
+Version 0.6.0 adds the `hpc` command, private TOML site files, the MSI adapter
+under `sites/msi`, batch jobs, estimates and a queue view. MSI helpers moved off
+`PATH`; the release retired the earlier `msi-*` helpers into its backup. Other
+jobs no longer block a new workspace or job; deployment refuses only while a
+kit-managed job runs.
+
+Live checks on MSI on 2026-11-30, from Windows, the Linux holder and a second
+Linux client, with an unrelated pending GPU job of the same user in the queue:
+
+| Check | Result |
+| --- | --- |
+| `hpc auth status`, `status`, `queue`, `estimate` (GPU and CPU), `exec --on login` | Passed on all three machines through the held master; no new MFA. |
+| `hpc site deploy` | Committed with the unrelated pending job and pending kit jobs queued; refused with exit 5 while a kit workspace was running. |
+| Workspace, CPU (`interactive`, 4 cores, 16G, 20G local disk, workspace-specific archive) | create → ready on a compute node, `task run --wait` (replay did not dispatch again), `task logs`, `task list`, `exec --on compute`, `snapshot save`, `doctor` (compute storage and autosave passed), `release` with final save → `CANCELLED`, record terminal. |
+| Batch job, success | `COMPLETED 0:0`; log and `HPC_OUTPUT_DIR` contents on persistent storage; `HPC_LOCAL_DIR` on the job's local disk. |
+| Batch job, failing command | `FAILED 7:0`; the command after the failure never ran; outputs copied. |
+| Request-ID replay of `job submit` | Second call reported the same job; no second `sbatch`. |
+
+Pending: a GPU batch job and a GPU workspace on this version (every GPU estimate
+was more than one hour away), the checkpoint signal on a real time limit, and
+`hpc auth login` against a real expired master (fixture-tested only).
+
 The Linux suite uses synthetic data and stub schedulers with real tmux. Windows
 checks verify the public inventory, versions and syntax compatibility. These
 tests do not consume allocations and do not certify site permissions, actual compute

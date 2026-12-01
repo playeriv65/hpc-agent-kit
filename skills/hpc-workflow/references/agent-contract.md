@@ -42,9 +42,14 @@ not only on login nodes.
 - Check `hpc doctor --verify-backup` when adopting a restored workspace.
   Distinguish `passed`, `failed`, `unknown` and `not_checked` checks. Workspace
   recovery does not resume an experiment unless it has a checkpoint.
-- Deploy with `hpc site deploy`; it refuses live jobs, unresolved reservations and
-  active archive writers and keeps the exact prior installation as a backup
-  (`hpc site rollback BACKUP`). Inspect `deployment.json` after interruptions.
+- Other jobs never block a new workspace or batch job; duplicates are prevented
+  only per request ID. Without `--request` a fresh ID is generated and printed.
+- Deploy with `hpc site deploy`. It refuses (exit 5) while a kit-managed job
+  (Slurm comment `hpc-core:` or `hpc-job:`) is RUNNING, while an allocation
+  reservation has no bound job, and while an archive writer holds its lease;
+  pending kit jobs and unrelated jobs never block. It keeps the exact prior
+  installation as a backup (`hpc site rollback BACKUP`). Inspect
+  `deployment.json` after interruptions.
 
 Read `recovery.md` for failure-specific actions.
 Read `operations.md` for desktop transports,

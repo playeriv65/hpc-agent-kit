@@ -79,26 +79,33 @@ def check_allocations(home, site, state, rules=None):
             if journal.exists() and record.get('backup') == json.loads(journal.read_text()).get('backup'):
                 continue
         if record.get('phase') == 'terminal': continue
+        # A request bound to a job is resolved; only a running kit job blocks (quiescent).
+        if record.get('job_id'): continue
         if rules is not None:
-            # The queue is empty here; observe without rewriting the record.
+            # Observe through accounting without rewriting the record.
             observed = rules.reconcile(dict(record), [])
             if observed['phase'] == 'terminal': continue
             raise RuntimeError('Unresolved allocation request: ' + str(path) + ' (' + observed['phase']
                                + (': ' + observed['recovery'] if observed.get('recovery') else '') + ')')
-        if not record.get('job_id'): raise RuntimeError('Unresolved allocation request: ' + str(path))
-        rows = subprocess.check_output(['sacct', '-nXP', '-j', record['job_id'], '-o', 'JobID,State'],
-                                       universal_newlines=True, timeout=30)
-        terminal = next((r.split('|')[1].split()[0] for r in rows.splitlines()
-                         if r.split('|')[0] == record['job_id']), 'UNKNOWN')
-        if terminal not in ('COMPLETED', 'CANCELLED', 'FAILED', 'TIMEOUT', 'NODE_FAIL',
-                            'OUT_OF_MEMORY', 'PREEMPTED', 'BOOT_FAIL', 'DEADLINE', 'REVOKED'):
-            raise RuntimeError('Allocation termination is unconfirmed: ' + str(path))
+        raise RuntimeError('Unresolved allocation request: ' + str(path))
+
+
+# Jobs started by this kit carry one of these Slurm comment prefixes.
+KIT_COMMENTS = ('hpc-core:', 'hpc-job:')
+
+
+def running_kit_jobs():
+    """Running jobs that execute this kit's helpers; pending and unrelated jobs never block."""
+    queue = subprocess.check_output(['squeue', '-h', '-u', os.environ['USER'], '-o', '%i|%T|%k'],
+                                    universal_newlines=True, timeout=30)
+    rows = [line.split('|', 2) for line in queue.splitlines() if line.strip()]
+    return [row[0] + ' ' + row[1] for row in rows
+            if len(row) == 3 and row[1] == 'RUNNING' and row[2].startswith(KIT_COMMENTS)]
 
 
 def quiescent(home, site, retire=(), rules=None):
-    queue = subprocess.check_output(['squeue', '-h', '-u', os.environ['USER'], '-o', '%i|%T'],
-                                    universal_newlines=True, timeout=30).strip()
-    if queue: raise RuntimeError('Live jobs exist; deployment refused: ' + queue)
+    running = running_kit_jobs()
+    if running: raise RuntimeError('Kit-managed jobs are running; deployment refused: ' + ', '.join(running))
     check_allocations(home, site, home / ('.local/state/' + site + '-allocate'), rules)
     for name in retire:
         path = retired_path(home, site, name)
@@ -182,14 +189,15 @@ def install(payload):
     manifest_name = 'config/core-manifest.json'
     manifest_bytes = (json.dumps(payload['manifest'], sort_keys=True) + '\n').encode()
     if manifest_name in files: raise ValueError('Manifest is managed by the installer')
-    stage = Path(tempfile.mkdtemp(prefix='hpc-stage-', dir=str(home)))
-    for name, data in files.items():
-        target_for(home, site, name)
-        if hashlib.sha256(data).hexdigest() != payload['hashes'][name]: raise RuntimeError('Hash mismatch: ' + name)
-        temporary = stage / name; temporary.parent.mkdir(parents=True, exist_ok=True); temporary.write_bytes(data)
-        if data.startswith(b'#!/usr/bin/env bash') or name.endswith(('.env', '.sh')):
-            subprocess.check_call(['bash', '-n', str(temporary)])
-        elif data.startswith(b'#!/usr/bin/env python3'): ast.parse(data.decode())
+    # Syntax-check every member before any target changes; the copies are temporary.
+    with tempfile.TemporaryDirectory(prefix='hpc-stage-', dir=str(home)) as stage:
+        for name, data in files.items():
+            target_for(home, site, name)
+            if hashlib.sha256(data).hexdigest() != payload['hashes'][name]: raise RuntimeError('Hash mismatch: ' + name)
+            temporary = Path(stage) / name; temporary.parent.mkdir(parents=True, exist_ok=True); temporary.write_bytes(data)
+            if data.startswith(b'#!/usr/bin/env bash') or name.endswith(('.env', '.sh')):
+                subprocess.check_call(['bash', '-n', str(temporary)])
+            elif data.startswith(b'#!/usr/bin/env python3'): ast.parse(data.decode())
     files[manifest_name] = manifest_bytes
     backup = home / ('.local/state/hpc-core-backups/' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '-' + site)
     backup.mkdir(parents=True, mode=0o700)
@@ -241,7 +249,7 @@ def install(payload):
         raise
     print(json.dumps(dict(site=site, core_version=payload['manifest']['core_version'], verified_files=len(files)-1,
                          retired=sorted(name for name, existed in index['retired'].items() if existed),
-                         backup=str(backup), stage=str(stage), action='committed')))
+                         backup=str(backup), action='committed')))
 
 
 if __name__ == '__main__':

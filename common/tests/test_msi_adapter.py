@@ -23,7 +23,7 @@ class MsiAdapterTests(unittest.TestCase):
     def test_release_helpers_parse_and_live_off_path(self):
         names = sorted(path.name for path in self.helpers.iterdir())
         self.assertEqual(names, ['agent-state', 'allocate', 'allocate-boot', 'allocate-inner-run', 'allocation',
-                                 'cuda-toolkit', 'health', 'job-run', 'local-snapshot', 'toolchain'])
+                                 'cuda-toolkit', 'health', 'job-run', 'job-submit', 'local-snapshot', 'toolchain'])
         for path in self.helpers.iterdir():
             data = path.read_text()
             self.assertNotIn('@SITE@', data); self.assertNotIn('@HELPER@', data); self.assertNotIn('@BOOT_GUARD@', data)

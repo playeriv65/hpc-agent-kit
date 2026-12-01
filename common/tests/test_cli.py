@@ -38,6 +38,7 @@ STUBS = {
     'sbatch': '''if [[ " $* " == *" --test-only "* ]]; then
   echo "sbatch: Job 99 to start at 2026-12-01T10:00:00 using 4 processors on nodes cn1 in partition msismall" >&2; exit 0
 fi
+echo call >> "$HOME/sbatch.calls"
 printf '%s\\n' "$@" > "$HOME/sbatch.args"; cp "${@: -1}" "$HOME/job.sbatch"; echo 4242''',
 }
 
@@ -121,10 +122,15 @@ class CliTests(unittest.TestCase):
         self.assertTrue(Path(record['backup']).is_dir())
         again = json.loads(self.deploy().stdout)
         self.assertEqual(set(again['changes'].values()), {'unchanged'})
-        (self.remote / 'queue').write_text('123 RUNNING research\n')
+        (self.remote / 'queue').write_text('123|RUNNING|hpc-job:msi:train\n')
         refused = self.hpc('site', 'rollback', record['backup'])
         self.assertEqual(refused.returncode, 5, refused.stderr)
         self.assertIn('deployment refused', refused.stderr)
+        # Unrelated running jobs and pending kit jobs never block.
+        (self.remote / 'queue').write_text('120|RUNNING|\n121|PENDING|hpc-core:msi:abc\n')
+        restored = self.hpc('site', 'rollback', record['backup'])
+        self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+        self.assertTrue(old.exists())
 
     def test_logout_refuses_with_queued_jobs_unless_forced(self):
         (self.remote / 'queue').write_text('123\n')
@@ -133,8 +139,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.hpc('auth', 'logout', '--force').returncode, 0)
         self.assertIn('-O exit', self.log.read_text())
 
-    def test_estimate_parses_the_scheduler_answer(self):
-        self.deploy()
+    def test_estimate_parses_the_scheduler_answer_without_deployed_helpers(self):
         result = self.hpc('estimate', '--cpu', '4', '--time', '00:30:00', '--json')
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
@@ -168,6 +173,28 @@ class CliTests(unittest.TestCase):
         results = self.root / 'holder-site/results/jobs/smoke-4242'
         self.assertEqual((results / 'output/result.txt').read_text(), 'result\n')
         self.assertIn('HPC_JOB_END job=4242 exit=0', out)
+
+    def test_request_id_replay_reports_the_job_instead_of_submitting_again(self):
+        self.deploy()
+        (self.remote / 'queue').write_text('77|RUNNING|\n')  # unrelated jobs never block
+        first = self.submit('replay', 'true', extra=('--request', 'r-1'))
+        second = self.submit('replay', 'true', extra=('--request', 'r-1'))
+        self.assertEqual((first['job_id'], second['job_id'], second.get('reused')), ('4242', '4242', True))
+        self.assertEqual((self.remote / 'sbatch.calls').read_text(), 'call\n')
+        self.assertIn('--comment=hpc-job:msi:r-1', (self.remote / 'sbatch.args').read_text().splitlines())
+        changed = self.hpc('job', 'submit', '--cpu', '2', '--name', 'replay', '--request', 'r-1', '--', 'true')
+        self.assertEqual(changed.returncode, 2, changed.stderr)
+
+    def test_unknown_submission_outcome_never_submits_again(self):
+        self.deploy()
+        sbatch = Path(self.env['PATH'].split(':')[0]) / 'sbatch'
+        sbatch.write_text('#!/bin/bash\necho call >> "$HOME/sbatch.calls"; kill -9 $PPID\n')
+        result = self.hpc('job', 'submit', '--cpu', '4', '--time', '00:10:00', '--name', 'lost', '--request', 'r-2', '--', 'true')
+        self.assertNotEqual(result.returncode, 0)
+        again = self.hpc('job', 'submit', '--cpu', '4', '--time', '00:10:00', '--name', 'lost', '--request', 'r-2', '--json', '--', 'true')
+        self.assertEqual(again.returncode, 5, again.stdout + again.stderr)
+        self.assertEqual(json.loads(again.stdout)['phase'], 'submission_unknown')
+        self.assertEqual((self.remote / 'sbatch.calls').read_text(), 'call\n')
 
     def test_failing_command_ends_the_job_at_once(self):
         self.deploy()

@@ -11,7 +11,7 @@ bytes, commands and logs so the result can be reproduced.
    larger than the desktop argument limit. Verify bytes through the actual route.
 2. Submit one stable allocation request; replay it concurrently and after a
    connection interruption. Prove one Slurm job with matching owner/comment.
-   Changed parameters and unrelated existing jobs must refuse another submission.
+   Changed parameters under the same ID must be refused; unrelated jobs must not block a new ID.
 3. On a granted node, prove restore/verification, initial autosave readiness,
    current-writer health and persistent archive placement. Check a login-node
    observer cannot obtain the compute writer's lease.

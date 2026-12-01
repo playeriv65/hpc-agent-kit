@@ -76,7 +76,7 @@ For a site with an adapter in the kit (`sites/msi`), write the private site file
 `~/.config/hpc-agent-kit/sites/NAME.toml` on each machine with `adapter`, login
 user and node, the holder alias (or, on the holder, key and control socket),
 account and persistent results directory. Then `hpc site deploy --dry-run`,
-`hpc site deploy` (refuses live jobs, keeps the exact prior installation as a
+`hpc site deploy` (refuses while a kit-managed job runs, keeps the exact prior installation as a
 backup; `hpc site rollback BACKUP` restores it) and `hpc doctor`.
 
 For other Slurm sites, add an adapter under `sites/` from observed facts and test

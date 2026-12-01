@@ -27,7 +27,7 @@ Usage:
   allocate status
   allocate ensure-login-tmux
 
-Options: --request ID  --begin TIME  --tmp SIZE  --mem SIZE
+Options: --request ID  --begin TIME  --tmp SIZE  --mem SIZE  --account NAME
          --partition NAME  --constraint FEATURES
 Partitions, GPU types, limits and defaults come from allocate.env.
 BEGIN uses Slurm syntax, for example "10:00 09/01/26".
@@ -89,9 +89,12 @@ request_allocation() {
   eval "$plan"
 
   ensure_login_tmux
+  # One holder window per request, so workspaces run side by side; tmux reads
+  # "." in a target as a pane separator.
+  local window="$request_window-${allocation_request//./_}"
   if ! tmux -L "$outer_socket" list-windows -t "$outer_session" -F '#{window_name}' | \
-      grep -Fxq "$request_window"; then
-    tmux -L "$outer_socket" new-window -d -t "$outer_session" -n "$request_window" \
+      grep -Fxq "$window"; then
+    tmux -L "$outer_socket" new-window -d -t "$outer_session" -n "$window" \
       /bin/bash --noprofile --norc
   fi
   local -a delegate_env=(/usr/bin/env)
@@ -100,7 +103,7 @@ request_allocation() {
     [[ -z "${!key:-}" ]] || delegate_env+=("$key=${!key}")
   done
   "$core_bin/allocation" submit "$allocation_request" \
-    --socket "$outer_socket" --target "$outer_session:$request_window" \
+    --socket "$outer_socket" --target "$outer_session:$window" \
     "${allocation_fields[@]}" --field "job_name=${HPC_CORE_JOB_NAME:-}" \
     -- "${delegate_env[@]}" "${allocation_env[@]}" "$core_bin/allocate" _allocate "${salloc_args[@]}"
 }
@@ -144,7 +147,7 @@ run_command() {
     /usr/bin/env "MSI_ALLOCATE_STATE_DIR=$state_dir" \
     "$core_bin/allocate-inner-run" --job "$selected_job" --window "$window" --payload "$payload" --request "$request_id" ${wait_flag:+$wait_flag}
   printf 'request=%s job=%s window=%s\n' "$request_id" "$selected_job" "$window" >&2
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
     "$selected_host" "${remote_command% }"
 }
 
@@ -204,7 +207,7 @@ show_windows() {
   printf -v remote_command '%q ' \
     tmux -L "$selected_socket" list-windows -t "$selected_session" \
     -F '#{window_index}|#{window_name}|#{window_active}|#{pane_current_command}'
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
     "$selected_host" "${remote_command% }"
 }
 
